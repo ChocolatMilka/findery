@@ -5,6 +5,7 @@
 //! layouts carry a citable locator, the excerpt, and the one line of advice
 //! that saves the next call — nothing else.
 
+pub mod duplicates;
 pub mod jobs;
 pub mod projects;
 pub mod read;

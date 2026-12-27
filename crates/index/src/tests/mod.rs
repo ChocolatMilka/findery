@@ -4,6 +4,7 @@
 
 mod adoption;
 mod drain;
+mod duplicates;
 mod lifecycle;
 mod models_switch;
 mod progress;

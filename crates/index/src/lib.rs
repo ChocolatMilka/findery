@@ -10,6 +10,7 @@
 //! `detach` must wait for", which is why the jobs and the watchers live here,
 //! where a drain can reach them.
 
+mod duplicates;
 pub mod gates;
 pub mod jobs;
 mod lifecycle;

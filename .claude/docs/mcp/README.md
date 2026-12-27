@@ -105,12 +105,13 @@ with `*`.
 MCP `roots` (a client telling the server its workspace folders) are not read
 yet — roadmap.
 
-## The five tools
+## The six tools
 
 | Tool | What it does | Replaces |
 |------|---------------|---|
 | `search` | hybrid search; **the main tool**. `intent` (enum of the built-in library, each with its one-line summary in the schema, grouped *locate* / *workflow*), `instruction`, `raw_query`, `like`, `mode`, `paths`, `langs`, `kinds`, `symbol`, `scope`, `k`, `max_snippet_chars`, `detail` | `search_code` |
 | `read` | the lines a locator names (`path:L12-L40`) or a chunk by `id`, with `context` lines around; with `glob`, the indexed files a glob names (path · lang · chunks) | — |
+| `duplicates` | the code written more than once, grouped, one citable line per copy; `paths`, `langs`, `scope`, `min_similarity`, `min_lines`, `k` | — |
 | `projects` | `list` (default): root, model, language mix, chunk count, freshness, scopes, default intent · `status`: counters, model health, running job, what makes answers narrower · `register` (merges) · `intents`: the project's library with each workflow's legs | `list_projects`, `index_status`, `register_project` |
 | `sync` | incremental, `full`, or `paths`; waits up to `wait` seconds (default 20) and answers the report, or the live progress and the job id; `sync {job}` follows it | `sync_project`, `job_status` |
 | `note` | `add` a document from text (no file needed; never pruned by a sync), or `remove` one | `add_document`, `remove_document` |
@@ -265,9 +266,10 @@ An unknown prompt, a missing required `target` or an argument other than
 ## Server instructions
 
 `initialize` carries a short **decision table** (`protocol::INSTRUCTIONS`,
-~1.2k chars): which call for which need — `search` vs an `intent` vs a
+~1.3k chars): which call for which need — `search` vs an `intent` vs a
 workflow vs `mode: "keyword"` vs grep, `read` for the rest of a hit or a glob,
-your own Read before an edit, `sync {paths}` after one — and that `project` is
+your own Read before an edit, `duplicates` before writing a helper twice,
+`sync {paths}` after an edit — and that `project` is
 detected.
 
 ## Token budget
@@ -293,8 +295,8 @@ The render-only bound (`render/search_tests.rs`) holds 8 × 1200-character
 excerpts within 14,000 characters (≈ 3.5k tokens). The same question resolved
 through glob + grep + three `Read`s commonly costs 25,000 to 60,000.
 
-Fixed cost per session: `tools/list` is ~9.2k characters (≈ 2.3k tokens — the
-intent guide is most of it), the instructions ~1.2k, `prompts/list` ~2.9k; a
+Fixed cost per session: `tools/list` is ~10.4k characters (≈ 2.6k tokens — the
+intent guide is most of it), the instructions ~1.3k, `prompts/list` ~2.9k; a
 `review` prompt body ~2.3k for a two-language project.
 
 ## Errors

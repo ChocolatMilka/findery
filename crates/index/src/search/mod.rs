@@ -12,7 +12,7 @@ pub(crate) mod intents;
 mod leg;
 mod pairing;
 pub(crate) mod read;
-mod vectors;
+pub(crate) mod vectors;
 
 pub(crate) use fuse::host_path;
 
@@ -301,11 +301,7 @@ fn code_candidates<'h>(
     let mut out = Vec::new();
     for (leg, list) in hits.iter().enumerate() {
         for (hit, found) in list.iter().enumerate() {
-            let is_code = !matches!(
-                found.chunk.lang,
-                Lang::Markdown | Lang::Toml | Lang::Json | Lang::Other
-            );
-            let Some(vector) = vector_of(found).filter(|_| is_code) else {
+            let Some(vector) = vector_of(found).filter(|_| found.chunk.lang.is_code()) else {
                 continue;
             };
             out.push(Candidate {

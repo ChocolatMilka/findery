@@ -198,7 +198,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn tools_list_is_exactly_the_five_tools() {
+    async fn tools_list_is_exactly_the_six_tools() {
         let v = ask(r#"{"jsonrpc":"2.0","id":2,"method":"tools/list"}"#)
             .await
             .expect("response");
@@ -208,7 +208,10 @@ mod tests {
             .iter()
             .filter_map(|t| t["name"].as_str())
             .collect();
-        assert_eq!(names, ["search", "read", "projects", "sync", "note"]);
+        assert_eq!(
+            names,
+            ["search", "read", "duplicates", "projects", "sync", "note"]
+        );
     }
 
     #[tokio::test]
@@ -243,7 +246,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn an_old_tool_name_is_refused_naming_the_five() {
+    async fn an_old_tool_name_is_refused_naming_the_six() {
         let v = ask(
             r#"{"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"search_code","arguments":{}}}"#,
         )
@@ -251,7 +254,7 @@ mod tests {
         .expect("response");
         let text = v["result"]["content"][0]["text"].as_str().expect("text");
         assert!(
-            text.contains("the tools are: search, read, projects, sync, note"),
+            text.contains("the tools are: search, read, duplicates, projects, sync, note"),
             "{text}"
         );
     }

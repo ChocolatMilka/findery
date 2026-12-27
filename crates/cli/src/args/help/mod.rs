@@ -27,7 +27,7 @@ use crate::ui::style::{self, styled};
 /// order: first steps, then the daily loop, then the things set once.
 pub(crate) const COMMAND_GROUPS: &[(&str, &[&str])] = &[
     ("Get started", &["init", "doctor", "health"]),
-    ("Search", &["search", "intents"]),
+    ("Search", &["search", "duplicates", "intents"]),
     ("Index", &["sync", "watch", "status", "jobs"]),
     ("Projects", &["projects", "detach", "rm", "doc"]),
     ("Models & storage", &["model", "bucket", "export"]),

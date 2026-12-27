@@ -6,9 +6,9 @@ use axum::routing::{delete, get, post};
 use axum::{Json, Router};
 
 use findery_core::api::{
-    BucketInfo, BucketRemoved, CreateBucket, FilesQuery, HealthReport, IntentInfo, Job, ModelInfo,
-    ProjectDetached, ProjectRemoved, ReadQuery, ReadResponse, RegisterProject, SearchResponse,
-    SetDefaultModel,
+    BucketInfo, BucketRemoved, CreateBucket, DuplicatesRequest, DuplicatesResponse, FilesQuery,
+    HealthReport, IntentInfo, Job, ModelInfo, ProjectDetached, ProjectRemoved, ReadQuery,
+    ReadResponse, RegisterProject, SearchResponse, SetDefaultModel,
 };
 use findery_core::ids::ProjectId;
 use findery_core::model::{FileRecord, IndexStats, Project, SearchRequest, SyncReport};
@@ -40,6 +40,7 @@ pub fn router() -> Router<AppState> {
         .route("/v1/projects/{id}/documents/batch", post(push_documents))
         .route("/v1/projects/{id}/files", get(list_files))
         .route("/v1/projects/{id}/chunks", get(read_chunk))
+        .route("/v1/projects/{id}/duplicates", post(find_duplicates))
         .route("/v1/projects/{id}/prune", post(prune))
         .route("/v1/buckets", get(list_buckets).post(create_bucket))
         .route("/v1/buckets/{name}", delete(delete_bucket))
@@ -176,6 +177,16 @@ async fn read_chunk(
 ) -> ApiResult<Json<ReadResponse>> {
     let id = ProjectId::new(id)?;
     Ok(Json(state.indexer.read(&id, &query).await?))
+}
+
+/// The code a project holds more than once, the most alike first.
+async fn find_duplicates(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Json(request): Json<DuplicatesRequest>,
+) -> ApiResult<Json<DuplicatesResponse>> {
+    let id = ProjectId::new(id)?;
+    Ok(Json(state.indexer.duplicates(&id, &request).await?))
 }
 
 /// Removes pushed files absent from the list the client saw.

@@ -180,6 +180,14 @@ pair_matches = 2
 # their cosine falls in this band: above the max they are plain copies.
 duplicate_min = 0.85
 duplicate_max = 0.98
+# `findery duplicates` compares a whole project. Two chunks are copies when they
+# reach `duplicate_min` AND share this part of their words. Chunks under
+# `duplicate_min_lines` are skipped, and a project over `max_duplicate_chunks`
+# must be narrowed: the time grows with the square of that number.
+duplicate_min_overlap = 0.5
+duplicate_min_lines = 5
+duplicate_groups = 20
+max_duplicate_chunks = 50000
 # A read (`GET /v1/projects/{id}/chunks`, the MCP `read` tool) adds at most
 # `max_read_context` lines on each side of its target and returns at most
 # `max_read_lines` lines in all.

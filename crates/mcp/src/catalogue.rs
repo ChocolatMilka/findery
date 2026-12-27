@@ -1,4 +1,4 @@
-//! What the bridge advertises: the five tools and their schemas.
+//! What the bridge advertises: the six tools and their schemas.
 //!
 //! Held apart from the code that answers them: a description is edited for a
 //! reader and an implementation for the compiler, and mixing the two is how a
@@ -24,7 +24,7 @@ pub const NOTE_ACTIONS: &[&str] = &["add", "remove"];
 pub const SYNC_MODES: &[&str] = &["incremental", "full"];
 
 /// The tool names, in the order `tools/list` gives them.
-pub const TOOLS: &[&str] = &["search", "read", "projects", "sync", "note"];
+pub const TOOLS: &[&str] = &["search", "read", "duplicates", "projects", "sync", "note"];
 
 /// `tools/list`.
 pub fn catalogue() -> Value {
@@ -42,6 +42,7 @@ fn tool(name: &str) -> Option<Value> {
     let (description, properties, required) = match name {
         "search" => search(),
         "read" => read(),
+        "duplicates" => duplicates(),
         "projects" => projects(),
         "sync" => sync(),
         "note" => note(),
@@ -124,6 +125,27 @@ fn read() -> Spec {
             after (default 0; the daemon caps it)." },
         "glob": { "type": "string", "description": "List the indexed files this path glob \
             names (`crates/**/*.rs`, `**/*.md`) with language and chunk count." }
+    });
+    (description.into(), properties, vec![])
+}
+
+fn duplicates() -> Spec {
+    let description = "Find the code this project holds more than once: every chunk compared \
+        with every other by stored vectors and shared words, grouped, the most alike first. \
+        Nothing is embedded. Use it before a cleanup, or after writing a helper that may already \
+        exist.";
+    let properties = json!({
+        "project": project_property(),
+        "paths": { "type": "array", "items": { "type": "string" }, "description": "Path globs \
+            to compare; needed when the project is too large to compare whole." },
+        "langs": { "type": "array", "items": { "type": "string", "enum": langs() },
+            "description": "Default: every code language." },
+        "scope": { "type": "string", "description": "A named restriction the project declares." },
+        "min_similarity": { "type": "number", "maximum": 1, "description": "How \
+            close in meaning (default 0.85)." },
+        "min_lines": { "type": "integer", "minimum": 1, "description": "Skip shorter chunks \
+            (default 5)." },
+        "k": { "type": "integer", "minimum": 1, "description": "Groups returned (default 20)." }
     });
     (description.into(), properties, vec![])
 }
@@ -233,7 +255,7 @@ mod tests {
     }
 
     #[test]
-    fn the_catalogue_is_exactly_the_five_tools_each_with_a_strict_schema() {
+    fn the_catalogue_is_exactly_the_six_tools_each_with_a_strict_schema() {
         let listed: Vec<String> = tools()
             .iter()
             .filter_map(|t| t["name"].as_str().map(str::to_string))

@@ -66,6 +66,12 @@ impl Lang {
         Lang::Other,
     ];
 
+    /// Whether it is written to run: prose and data files repeat themselves
+    /// without being copies.
+    pub fn is_code(self) -> bool {
+        !matches!(self, Self::Markdown | Self::Toml | Self::Json | Self::Other)
+    }
+
     /// The language as a person writes it, in a sentence or a listing.
     pub fn display_name(self) -> &'static str {
         match self {

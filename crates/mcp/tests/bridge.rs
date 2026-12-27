@@ -405,3 +405,22 @@ async fn a_default_search_of_eight_long_hits_stays_inside_its_token_budget() {
     eprintln!("default search, k = 8: {} chars", text.len());
     assert!(text.len() <= 14_000, "{} chars", text.len());
 }
+
+#[tokio::test]
+async fn duplicates_lists_citable_copies_and_refuses_a_threshold_that_is_not_a_number() {
+    let daemon = Daemon::start().await;
+    let code = std::fs::read_to_string(daemon.root().join("src/net.rs")).expect("read");
+    std::fs::write(daemon.root().join("src/copy.rs"), code).expect("write");
+    daemon
+        .indexed(RegisterProject::new(daemon.root_text()))
+        .await;
+    let session = daemon.session_in(&daemon.root());
+
+    let anything = json!({ "min_similarity": -1.0, "min_lines": 1 });
+    let (failed, text) = call(&session, "duplicates", anything).await;
+    assert!(!failed, "{text}");
+    assert!(text.contains("- src/copy.rs:L"), "{text}");
+
+    let (failed, text) = call(&session, "duplicates", json!({ "min_similarity": "high" })).await;
+    assert!(failed && text.contains("must be a number"), "{text}");
+}

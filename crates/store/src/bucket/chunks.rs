@@ -12,8 +12,8 @@ use findery_core::Result;
 use findery_core::ids::{ChunkId, ContentHash, ProjectId};
 use findery_core::model::{Chunk, ChunkKind, Lang, ScoredChunk};
 
-use super::Bucket;
 use super::sql::{SqlResult, first};
+use super::{Bucket, blob_to_vec};
 
 /// Every column [`read_chunk`] needs.
 const CHUNK_SELECT: &str = "SELECT id, project_id, path, lang, ordinal, kind, symbol, breadcrumb,
@@ -75,6 +75,25 @@ impl Bucket {
                 .collect()
         })
         .await
+    }
+
+    /// Hands every chunk of a project to `visit` with its cached vector under
+    /// `recipe`, in file order, and returns the state it built. A chunk the
+    /// cache knows nothing of comes with `None`.
+    pub async fn fold_embedded_chunks<T, F>(
+        &self,
+        project: &ProjectId,
+        recipe: &str,
+        state: T,
+        visit: F,
+    ) -> Result<T>
+    where
+        T: Send + 'static,
+        F: FnMut(&mut T, Chunk, Option<Vec<f32>>) -> Result<()> + Send + 'static,
+    {
+        let (project, recipe) = (project.to_string(), recipe.to_string());
+        self.with_conn(move |c| fold_embedded(c, &project, &recipe, state, visit))
+            .await
     }
 
     /// BM25 keyword search over the chunk text, symbols and paths.
@@ -230,6 +249,33 @@ fn insert_chunk(c: &Connection, project: &str, chunk: &Chunk) -> SqlResult<()> {
 
 fn read_id(row: &Row<'_>) -> SqlResult<ChunkId> {
     Ok(ChunkId::from_hex(row.get::<_, String>("id")?))
+}
+
+fn fold_embedded<T>(
+    c: &Connection,
+    project: &str,
+    recipe: &str,
+    mut state: T,
+    mut visit: impl FnMut(&mut T, Chunk, Option<Vec<f32>>) -> Result<()>,
+) -> SqlResult<T> {
+    const SELECT: &str = "SELECT c.*, e.vec AS vec
+         FROM chunks c
+         LEFT JOIN embeddings e ON e.recipe = ?2 AND e.content_hash = c.content_hash
+         WHERE c.project_id = ?1
+         ORDER BY c.path, c.ordinal";
+
+    let mut select = c.prepare(SELECT)?;
+    let mut rows = select.query([project, recipe])?;
+    while let Some(row) = rows.next()? {
+        let vector = row.get_ref("vec")?.as_blob_or_null();
+        let vector = vector.map_err(rusqlite::Error::from)?;
+        visit(
+            &mut state,
+            read_chunk(row)?,
+            vector.map(blob_to_vec).transpose()?,
+        )?;
+    }
+    Ok(state)
 }
 
 fn read_chunk(row: &Row<'_>) -> SqlResult<Chunk> {

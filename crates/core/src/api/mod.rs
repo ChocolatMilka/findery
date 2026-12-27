@@ -7,6 +7,7 @@
 //! dropping a field the server started sending.
 
 mod buckets;
+mod duplicates;
 mod intents;
 mod jobs;
 mod lifecycle;
@@ -16,6 +17,7 @@ mod read;
 mod search;
 
 pub use buckets::{BucketInfo, BucketMember, BucketRemoved, CreateBucket};
+pub use duplicates::{DuplicateCopy, DuplicateGroup, DuplicatesRequest, DuplicatesResponse};
 pub use intents::IntentInfo;
 pub use jobs::{Job, JobState};
 pub use lifecycle::{ProjectDetached, ProjectRemoved};

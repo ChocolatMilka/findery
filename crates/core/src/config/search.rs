@@ -43,6 +43,15 @@ pub struct SearchConfig {
     /// …unless they are more similar than this: identical copies, not copies
     /// that diverged.
     pub duplicate_max: f32,
+    /// Across a project, two copies also share at least this part of their
+    /// words, from 0 to 1.
+    pub duplicate_min_overlap: f32,
+    /// Across a project, chunks shorter than this are not compared.
+    pub duplicate_min_lines: u32,
+    /// Groups of copies answered when the request names no limit.
+    pub duplicate_groups: usize,
+    /// Most chunks compared with one another; the time grows with the square.
+    pub max_duplicate_chunks: usize,
     /// Most context lines a read may add on each side of its target.
     pub max_read_context: u32,
     /// Most lines one read returns; a longer range is cut and says so.
@@ -65,6 +74,10 @@ impl Default for SearchConfig {
             pair_matches: 2,
             duplicate_min: 0.85,
             duplicate_max: 0.98,
+            duplicate_min_overlap: 0.5,
+            duplicate_min_lines: 5,
+            duplicate_groups: 20,
+            max_duplicate_chunks: 50_000,
             max_read_context: 200,
             max_read_lines: 1_000,
         }
