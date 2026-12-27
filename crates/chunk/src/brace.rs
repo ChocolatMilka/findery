@@ -14,7 +14,7 @@ use findery_core::model::{ChunkKind, RawChunk};
 use crate::header::split_trivia;
 use crate::items::{LineIndex, Span, body_span, split_items};
 use crate::scanner::{Lexicon, is_comment_at, skip_opaque};
-use crate::sizing::{MAX_NESTING, drop_empty, merge_small, split_windows, within_budget};
+use crate::sizing::{MAX_NESTING, drop_empty, item_within_budget, merge_small, within_budget};
 
 /// What the header of an item says about it.
 pub(crate) struct ItemMeta {
@@ -261,26 +261,15 @@ impl Emitter<'_> {
 
     /// Emits `span` as one chunk, or as line windows when it is too big.
     fn emit_leaf(&self, span: Span, this: Classified, out: &mut Vec<RawChunk>) {
-        let text = span.slice(self.src);
-        let start_line = self.index.line_of(span.start);
-        match text.len() <= self.cfg.max_chars {
-            true => out.push(RawChunk {
-                kind: this.kind,
-                symbol: this.symbol,
-                breadcrumb: this.breadcrumb,
-                start_line,
-                end_line: self.index.line_of(span.end.saturating_sub(1)),
-                text: text.trim_end().to_string(),
-            }),
-            false => out.extend(split_windows(
-                text,
-                start_line,
-                this.kind,
-                this.symbol,
-                this.breadcrumb,
-                self.cfg,
-            )),
-        }
+        let item = RawChunk {
+            kind: this.kind,
+            symbol: this.symbol,
+            breadcrumb: this.breadcrumb,
+            start_line: self.index.line_of(span.start),
+            end_line: self.index.line_of(span.end.saturating_sub(1)),
+            text: span.slice(self.src).to_string(),
+        };
+        out.extend(item_within_budget(item, self.cfg));
     }
 }
 

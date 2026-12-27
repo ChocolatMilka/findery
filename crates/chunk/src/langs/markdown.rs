@@ -6,7 +6,7 @@ use findery_core::config::ChunkConfig;
 use findery_core::model::{ChunkKind, Lang, RawChunk};
 use findery_core::traits::Chunker;
 
-use crate::sizing::{count_lines, drop_empty, merge_small, split_windows};
+use crate::sizing::{count_lines, drop_empty, merge_small, within_budget};
 
 /// Splits Markdown into heading sections.
 pub struct MarkdownChunker;
@@ -26,25 +26,16 @@ impl Chunker for MarkdownChunker {
             if section.text.trim().is_empty() {
                 continue;
             }
-            if section.text.len() <= cfg.max_chars {
-                out.push(RawChunk {
-                    kind: ChunkKind::DocSection,
-                    symbol: section.title.clone(),
-                    breadcrumb: section.breadcrumb.clone(),
-                    start_line: section.start_line,
-                    end_line: section.start_line + count_lines(&section.text) - 1,
-                    text: section.text,
-                });
-            } else {
-                out.extend(split_windows(
-                    &section.text,
-                    section.start_line,
-                    ChunkKind::DocSection,
-                    section.title,
-                    section.breadcrumb,
-                    cfg,
-                ));
-            }
+            let end_line = section.start_line + count_lines(&section.text) - 1;
+            let whole = RawChunk {
+                kind: ChunkKind::DocSection,
+                symbol: section.title,
+                breadcrumb: section.breadcrumb,
+                start_line: section.start_line,
+                end_line,
+                text: section.text,
+            };
+            out.extend(within_budget(whole, cfg));
         }
         Ok(merge_small(drop_empty(out), cfg))
     }
