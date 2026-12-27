@@ -114,7 +114,7 @@ for `crates/server` and `crates/mcp`.
 **Windows without a Rust toolchain**: every release publishes an installer.
 
 ```powershell
-msiexec /i findery-0.5.0-x64.msi      # the .msi from the latest release
+msiexec /i findery-0.6.0-x64.msi      # the .msi from the latest release
 findery --version                     # on PATH, from a new terminal
 ```
 

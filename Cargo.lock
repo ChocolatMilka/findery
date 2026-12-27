@@ -515,21 +515,21 @@ checksum = "4bdf85a5bc8b49a7a104626cda0d7687a65acf630529b5486b88f92a0d1160c1"
 
 [[package]]
 name = "findery-bench"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "findery-store",
 ]
 
 [[package]]
 name = "findery-chunk"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "findery-core",
 ]
 
 [[package]]
 name = "findery-cli"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "clap",
  "clap_complete",
@@ -547,7 +547,7 @@ dependencies = [
 
 [[package]]
 name = "findery-client"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "findery-core",
  "reqwest",
@@ -559,7 +559,7 @@ dependencies = [
 
 [[package]]
 name = "findery-core"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "async-trait",
  "blake3",
@@ -572,7 +572,7 @@ dependencies = [
 
 [[package]]
 name = "findery-embed"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "async-trait",
  "blake3",
@@ -587,7 +587,7 @@ dependencies = [
 
 [[package]]
 name = "findery-index"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "async-trait",
  "blake3",
@@ -612,7 +612,7 @@ dependencies = [
 
 [[package]]
 name = "findery-mcp"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "axum",
  "findery-client",
@@ -629,7 +629,7 @@ dependencies = [
 
 [[package]]
 name = "findery-server"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "axum",
  "clap",
@@ -652,7 +652,7 @@ dependencies = [
 
 [[package]]
 name = "findery-store"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "async-trait",
  "findery-core",
@@ -669,7 +669,7 @@ dependencies = [
 
 [[package]]
 name = "findery-walk"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "findery-core",
  "globset",
