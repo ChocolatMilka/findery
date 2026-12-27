@@ -156,7 +156,7 @@ async fn write(
             }
         }
     }
-    // The last, partial batch is counted like the others, before pruning.
+    // What never filled a batch.
     flush_counted(lease, batch.take(), report, progress).await
 }
 

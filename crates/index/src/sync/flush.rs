@@ -250,11 +250,11 @@ pub(super) fn materialize(
                 breadcrumb: r.breadcrumb,
                 start_line: r.start_line,
                 end_line: r.end_line,
-                // Placeholder: the real hash covers the text we actually embed,
-                // header included, so a path change invalidates the vector.
                 content_hash: ContentHash::from_hex(String::new()),
                 text: r.text,
             };
+            // Hashed once the chunk is whole: the hash covers the text actually
+            // embedded, header included, so a path change invalidates the vector.
             chunk.content_hash = ContentHash::of(chunk.embed_input().as_bytes());
             chunk
         })

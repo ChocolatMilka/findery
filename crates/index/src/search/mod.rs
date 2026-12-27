@@ -23,7 +23,7 @@ use findery_core::api::{Duplicate, LegHits, Pairing, ResolvedEcho, SearchRespons
 use findery_core::ids::ContentHash;
 use findery_core::intent::{PlanContext, ResolvedPlan};
 use findery_core::model::filter::CompiledFilter;
-use findery_core::model::{Lang, SearchFilter, SearchHit, SearchMode, SearchRequest};
+use findery_core::model::{Lang, ScoredChunk, SearchFilter, SearchHit, SearchMode, SearchRequest};
 
 use crate::Indexer;
 use crate::gates::{Access, Lease};
@@ -177,7 +177,7 @@ async fn keyword_list(
     source: &BucketHandle,
     req: &SearchRequest,
     runs: &[LegRun<'_>],
-) -> Result<Vec<findery_core::model::ScoredChunk>> {
+) -> Result<Vec<ScoredChunk>> {
     if req.query.trim().is_empty() {
         return Ok(Vec::new());
     }
@@ -345,7 +345,7 @@ fn assemble(
             hits,
         })
         .collect();
-    // INTENT: repeated for a client that predates `legs` — the first leg is the
+    // INTENT: a client that predates `legs` reads `hits`. The first leg is the
     // plan's main question, so an older CLI still shows a sensible list.
     let first = legs.first().map(|leg| leg.hits.clone()).unwrap_or_default();
     SearchResponse {

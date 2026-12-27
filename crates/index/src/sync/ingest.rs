@@ -6,6 +6,8 @@
 //! HTTP, and writes them the same way. One write path, so the two feeding sides
 //! cannot drift.
 
+use std::collections::HashSet;
+
 use findery_core::Result;
 use findery_core::ids::ContentHash;
 use findery_core::model::{FileRecord, Lang, Origin, Project, SyncReport};
@@ -45,8 +47,7 @@ pub async fn push_documents(
     lease: &Lease,
     documents: Vec<(String, String)>,
 ) -> Result<SyncReport> {
-    // Nobody polls a pushed batch: the client that walked the project draws its
-    // own bar. The engine stays written once rather than forked in two.
+    // Detached: the client that walked the project draws its own bar.
     ingest(
         idx,
         lease,
@@ -142,7 +143,7 @@ async fn ingest(
 pub async fn prune(
     member: &BucketHandle,
     project: &Project,
-    keep: &std::collections::HashSet<String>,
+    keep: &HashSet<String>,
 ) -> Result<u64> {
     let known = member.bucket.file_map(&project.id).await?;
     let mut removed = 0u64;

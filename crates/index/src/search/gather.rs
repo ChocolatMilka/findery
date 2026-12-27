@@ -47,13 +47,9 @@ pub(super) async fn gather(
     if modes.iter().all(|m| *m == SearchMode::Keyword) {
         return Ok(Gathered::default());
     }
-    let member = match vectors::vector_member(lease).await {
-        Ok(member) => member,
-        Err(e) if !strict && degrades(&e) => {
-            push_once(warnings, degraded(lease.alias.as_str(), &e));
-            return Ok(Gathered::default());
-        }
-        Err(e) => return Err(e),
+    let member = vectors::vector_member(lease).await;
+    let Some(member) = or_degrade(member, strict, lease, warnings)? else {
+        return Ok(Gathered::default());
     };
     let example = match &req.like {
         Some(raw) => Some(vectors::example(lease, &member, raw).await?),
@@ -89,27 +85,23 @@ impl<'p> Prompts<'p> {
         };
         for (leg, mode) in plan.legs.iter().zip(modes) {
             let embeds = !leg.by_example && *mode != SearchMode::Keyword;
-            let slot = if embeds {
-                Some(prompts.slot_for(leg.prompt(), *mode))
-            } else {
-                None
-            };
+            let slot = embeds.then(|| prompts.slot_for(leg.prompt(), *mode));
             prompts.slots.push(slot);
         }
         prompts
     }
 
     fn slot_for(&mut self, prompt: QueryPrompt<'p>, mode: SearchMode) -> usize {
-        let slot = match self.distinct.iter().position(|p| *p == prompt) {
-            Some(slot) => slot,
-            None => {
-                self.distinct.push(prompt);
-                self.strict.push(false);
-                self.distinct.len() - 1
-            }
-        };
+        let known = self.distinct.iter().position(|p| *p == prompt);
+        let slot = known.unwrap_or_else(|| self.add(prompt));
         self.strict[slot] |= mode == SearchMode::Vector;
         slot
+    }
+
+    fn add(&mut self, prompt: QueryPrompt<'p>) -> usize {
+        self.distinct.push(prompt);
+        self.strict.push(false);
+        self.distinct.len() - 1
     }
 }
 
@@ -125,27 +117,34 @@ async fn embed(
     if distinct.is_empty() {
         return Ok(Vec::new());
     }
-    let embedder = match lease.embedder().await {
-        Ok(embedder) => embedder,
-        Err(e) if !strict.contains(&true) && degrades(&e) => {
-            push_once(warnings, degraded(lease.alias.as_str(), &e));
-            return Ok(vec![None; distinct.len()]);
-        }
-        Err(e) => return Err(e),
+    let embedder = lease.embedder().await;
+    let Some(embedder) = or_degrade(embedder, strict.contains(&true), lease, warnings)? else {
+        return Ok(vec![None; distinct.len()]);
     };
     let results = vectors::embed_all(embedder.as_ref(), query, distinct).await;
     let mut out = Vec::with_capacity(results.len());
-    for (result, strict) in results.into_iter().zip(strict) {
-        match result {
-            Ok(vector) => out.push(Some(vector)),
-            Err(e) if !strict && degrades(&e) => {
-                push_once(warnings, degraded(lease.alias.as_str(), &e));
-                out.push(None);
-            }
-            Err(e) => return Err(e),
-        }
+    for (vector, strict) in results.into_iter().zip(strict) {
+        out.push(or_degrade(vector, *strict, lease, warnings)?);
     }
     Ok(out)
+}
+
+/// What was asked for, or `None` and a warning when the search can go on
+/// without it: never under `strict`, where the failure is the answer.
+fn or_degrade<T>(
+    wanted: Result<T>,
+    strict: bool,
+    lease: &Lease,
+    warnings: &mut Vec<String>,
+) -> Result<Option<T>> {
+    match wanted {
+        Ok(value) => Ok(Some(value)),
+        Err(e) if !strict && degrades(&e) => {
+            push_once(warnings, degraded(lease.alias.as_str(), &e));
+            Ok(None)
+        }
+        Err(e) => Err(e),
+    }
 }
 
 /// The failures of the vector list a hybrid search survives.
