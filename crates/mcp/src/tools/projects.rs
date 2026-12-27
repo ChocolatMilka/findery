@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 use findery_core::Result;
 use findery_core::api::RegisterProject;
 use findery_core::manifest::{MANIFEST_DIR, MANIFEST_FILE};
+use findery_core::support::path_map::forward_slashes;
 
 use findery_client::resolve::read_manifest;
 
@@ -103,7 +104,7 @@ async fn register(session: &Session, args: &Args<'_>) -> Result<String> {
         id: args.text("id")?,
         name: args.text("name")?,
         extensions: Some(extensions).filter(|e| !e.is_empty()),
-        ..RegisterProject::new(root.display().to_string().replace('\\', "/"))
+        ..RegisterProject::new(forward_slashes(&root.display().to_string()))
     };
     let manifest = root.join(MANIFEST_DIR).join(MANIFEST_FILE);
     if manifest.is_file() {

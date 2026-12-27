@@ -5,6 +5,7 @@
 //! appended as `; Rust: a, b and c` clauses while the whole fits the cap.
 
 use crate::model::Lang;
+use crate::support::text::join_and;
 use crate::{Error, Result};
 
 /// The words a placeholder may name, and the noun each renders.
@@ -105,7 +106,7 @@ impl Hint {
     fn clause(&self) -> String {
         format!(
             "; {}: {}",
-            display_name(self.lang),
+            self.lang.display_name(),
             join_and(&self.constructs)
         )
     }
@@ -166,7 +167,7 @@ fn unknown_slot(field: &str, raw: &str, word: &str) -> Error {
 
 /// "a codebase", "a Rust and PHP codebase", "an Axle codebase".
 fn noun_phrase(langs: &[Lang], noun: &str) -> String {
-    let names: Vec<&str> = langs.iter().map(|l| display_name(*l)).collect();
+    let names: Vec<&str> = langs.iter().map(|lang| lang.display_name()).collect();
     if names.is_empty() {
         return format!("a {noun}");
     }
@@ -195,36 +196,6 @@ fn dedup(langs: &[Lang]) -> Vec<Lang> {
 /// so they never name the codebase — they still get their hint.
 fn names_a_codebase(lang: Lang) -> bool {
     !matches!(lang, Lang::Markdown | Lang::Toml | Lang::Json | Lang::Other)
-}
-
-/// How a language is spelled in a sentence.
-pub(crate) fn display_name(lang: Lang) -> &'static str {
-    match lang {
-        Lang::Rust => "Rust",
-        Lang::Markdown => "Markdown",
-        Lang::Toml => "TOML",
-        Lang::JavaScript => "JavaScript/TypeScript",
-        Lang::Python => "Python",
-        Lang::Php => "PHP",
-        Lang::Json => "JSON",
-        Lang::Axle => "Axle",
-        Lang::Java => "Java",
-        Lang::Kotlin => "Kotlin",
-        Lang::Go => "Go",
-        Lang::Other => "other",
-    }
-}
-
-/// "a", "a and b", "a, b and c".
-fn join_and<S: AsRef<str>>(items: &[S]) -> String {
-    match items {
-        [] => String::new(),
-        [one] => one.as_ref().to_string(),
-        [rest @ .., last] => {
-            let head: Vec<&str> = rest.iter().map(AsRef::as_ref).collect();
-            format!("{} and {}", head.join(", "), last.as_ref())
-        }
-    }
 }
 
 #[cfg(test)]

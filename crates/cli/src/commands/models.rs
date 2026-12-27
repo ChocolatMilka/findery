@@ -12,6 +12,7 @@ use findery_core::api::{ModelHealth, ModelInfo};
 use findery_core::config::{bucket_member_path, user_config_path};
 use findery_core::embedding::recipe::Recipe;
 use findery_core::model::Project;
+use findery_core::support::path_map::forward_slashes;
 use findery_core::{Error, Result};
 
 use findery_client::Client;
@@ -274,7 +275,7 @@ fn render_switch(info: &ModelInfo, saved_in: &str, paint: Paint) -> String {
             "saved",
             format!(
                 "default_model = \"{alias}\" in {}",
-                saved_in.replace('\\', "/")
+                forward_slashes(saved_in)
             ),
         ),
         (

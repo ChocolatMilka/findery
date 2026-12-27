@@ -9,6 +9,7 @@ use findery_core::api::RegisterProject;
 use findery_core::config::ProjectDefaults;
 use findery_core::ids::ModelAlias;
 use findery_core::model::ProjectSpec;
+use findery_core::support::path_map;
 
 /// What a registration decided before its spec is merged.
 pub(crate) struct Decided {
@@ -81,15 +82,10 @@ fn pick<T: Clone>(asked: Option<T>, kept: Option<&T>, default: impl FnOnce() -> 
 /// stem and not one file name.
 pub(crate) fn exclusions_for(bucket_path: &str, root: &str) -> Vec<String> {
     let mut patterns = vec![".findery/**".to_string(), "**/.findery/**".to_string()];
-    let root = root.trim_end_matches(['/', '\\']);
-    let normalized = bucket_path.replace('\\', "/");
-    let prefix = format!("{}/", root.replace('\\', "/"));
-    if let Some(rel) = normalized.strip_prefix(&prefix)
-        && !rel.is_empty()
-    {
+    if let Some(rel) = path_map::relative_to(root, bucket_path) {
         let (dir, file) = match rel.rsplit_once('/') {
             Some((dir, file)) => (format!("{dir}/"), file),
-            None => (String::new(), rel),
+            None => (String::new(), rel.as_str()),
         };
         let stem = file.rsplit_once('.').map_or(file, |(stem, _)| stem);
         // `{stem}.db*` is the legacy file and its journals; `{stem}.*.db*` is

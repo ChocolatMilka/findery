@@ -74,13 +74,34 @@ impl PathMapper {
     }
 }
 
+/// `path` with `/` separators, the one spelling every platform reads.
+pub fn forward_slashes(path: &str) -> String {
+    path.replace('\\', "/")
+}
+
 /// Normalizes separators and trims a trailing slash (but keeps a bare `/`).
 pub fn normalize(path: &str) -> String {
-    let mut s = path.replace('\\', "/");
+    let mut s = forward_slashes(path);
     while s.len() > 1 && s.ends_with('/') {
         s.pop();
     }
     s
+}
+
+/// [`normalize`], without the verbatim prefix (`//?/C:/…`) Windows puts on a
+/// canonical path: correct, but useless in a message, and it breaks prefix
+/// matching against a path someone typed.
+pub fn without_verbatim_prefix(path: &str) -> String {
+    let text = normalize(path);
+    text.strip_prefix("//?/").unwrap_or(&text).to_string()
+}
+
+/// `path` relative to `root`, `None` unless it sits strictly inside it.
+pub fn relative_to(root: &str, path: &str) -> Option<String> {
+    let (root, path) = (forward_slashes(root), forward_slashes(path));
+    let rest = path.strip_prefix(root.trim_end_matches('/'))?;
+    let inside = rest.strip_prefix('/')?;
+    (!inside.is_empty()).then(|| inside.to_string())
 }
 
 /// Joins a prefix and a relative remainder without doubling the separator.
@@ -200,5 +221,21 @@ mod tests {
             m.to_container("/workspaces-old/x.rs"),
             "/workspaces-old/x.rs"
         );
+    }
+
+    #[test]
+    fn a_path_is_relative_only_strictly_inside_its_root() {
+        let inside = |path| relative_to("C:\\dev\\app\\", path);
+        assert_eq!(inside("C:/dev/app/src\\a.rs"), Some("src/a.rs".into()));
+        assert_eq!(inside("C:/dev/app-old/a.rs"), None);
+        assert_eq!(inside("C:/dev/app"), None);
+        assert_eq!(inside(""), None);
+        assert_eq!(relative_to("/", "/a.rs"), Some("a.rs".into()));
+    }
+
+    #[test]
+    fn a_canonical_windows_path_loses_its_verbatim_prefix() {
+        assert_eq!(without_verbatim_prefix(r"\\?\C:\dev\app"), "C:/dev/app");
+        assert_eq!(without_verbatim_prefix("/srv/app/"), "/srv/app");
     }
 }

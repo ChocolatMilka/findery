@@ -11,6 +11,7 @@ use std::sync::Arc;
 use findery_core::api::BucketMember;
 use findery_core::config::StoreConfig;
 use findery_core::embedding::recipe::{Recipe, RecipeTag};
+use findery_core::support::path_map::forward_slashes;
 use findery_core::traits::VectorStore;
 use findery_core::{Error, Result};
 
@@ -28,7 +29,7 @@ use crate::storage::families::BucketFamily;
 pub fn shown(path: &Path) -> String {
     let text = path.display().to_string();
     if cfg!(windows) {
-        text.replace('\\', "/")
+        forward_slashes(&text)
     } else {
         text
     }

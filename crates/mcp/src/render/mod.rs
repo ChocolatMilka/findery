@@ -59,24 +59,6 @@ fn is_typescript(path: &str) -> bool {
     matches!(ext, "ts" | "mts" | "cts")
 }
 
-/// A language as a person names it.
-pub fn lang_name(lang: Lang) -> &'static str {
-    match lang {
-        Lang::Rust => "Rust",
-        Lang::Markdown => "Markdown",
-        Lang::Toml => "TOML",
-        Lang::JavaScript => "JavaScript/TypeScript",
-        Lang::Python => "Python",
-        Lang::Php => "PHP",
-        Lang::Json => "JSON",
-        Lang::Axle => "Axle",
-        Lang::Java => "Java",
-        Lang::Kotlin => "Kotlin",
-        Lang::Go => "Go",
-        Lang::Other => "other",
-    }
-}
-
 /// `42 s ago`, `3 h ago`, `2 d ago` — or `never`.
 pub fn ago(unix: Option<i64>) -> String {
     let Some(then) = unix else {
@@ -99,15 +81,6 @@ pub fn clip(text: &str, max: usize) -> String {
     }
     let kept: String = text.chars().take(max.saturating_sub(1)).collect();
     format!("{}…", kept.trim_end())
-}
-
-/// `a, b and c`.
-pub fn join_and(items: &[String]) -> String {
-    match items {
-        [] => String::new(),
-        [one] => one.clone(),
-        [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
-    }
 }
 
 #[cfg(test)]
@@ -137,10 +110,6 @@ mod tests {
     fn long_text_is_clipped_on_a_character_and_says_so() {
         assert_eq!(clip("short", 10), "short");
         assert_eq!(clip("élan vital", 5), "élan…");
-        assert_eq!(
-            join_and(&["a".into(), "b".into(), "c".into()]),
-            "a, b and c"
-        );
     }
 
     #[test]

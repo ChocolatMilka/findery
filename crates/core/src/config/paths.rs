@@ -9,6 +9,7 @@
 use std::path::{Path, PathBuf};
 
 use crate::embedding::recipe::{Recipe, RecipeTag};
+use crate::support::path_map::forward_slashes;
 
 /// Directory holding every bucket but the default one.
 pub fn buckets_dir(data_dir: &str) -> String {
@@ -38,7 +39,7 @@ pub fn bucket_path(data_dir: &str, name: &str) -> String {
 pub fn default_data_dir() -> String {
     let home = |var: &str, suffix: &str| {
         std::env::var(var).ok().filter(|v| !v.is_empty()).map(|v| {
-            let base = v.replace('\\', "/");
+            let base = forward_slashes(&v);
             format!("{}{suffix}", base.trim_end_matches('/'))
         })
     };
@@ -81,7 +82,7 @@ pub fn data_dir_from_env() -> String {
     std::env::var("FINDERY_DATA_DIR")
         .ok()
         .filter(|v| !v.is_empty())
-        .map(|v| v.replace('\\', "/").trim_end_matches('/').to_string())
+        .map(|v| forward_slashes(&v).trim_end_matches('/').to_string())
         .unwrap_or_else(default_data_dir)
 }
 

@@ -66,6 +66,24 @@ impl Lang {
         Lang::Other,
     ];
 
+    /// The language as a person writes it, in a sentence or a listing.
+    pub fn display_name(self) -> &'static str {
+        match self {
+            Self::Rust => "Rust",
+            Self::Markdown => "Markdown",
+            Self::Toml => "TOML",
+            Self::JavaScript => "JavaScript/TypeScript",
+            Self::Python => "Python",
+            Self::Php => "PHP",
+            Self::Json => "JSON",
+            Self::Axle => "Axle",
+            Self::Java => "Java",
+            Self::Kotlin => "Kotlin",
+            Self::Go => "Go",
+            Self::Other => "other",
+        }
+    }
+
     /// Infers the language from the extension. Everything else is `Other` and
     /// goes through the generic chunker.
     ///

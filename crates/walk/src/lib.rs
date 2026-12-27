@@ -19,6 +19,7 @@ use ignore::WalkBuilder;
 
 use findery_core::manifest::MANIFEST_DIR;
 use findery_core::model::{Lang, ProjectSpec};
+use findery_core::support::path_map::forward_slashes;
 use findery_core::{Error, Result};
 
 /// A file the walker accepted.
@@ -308,7 +309,7 @@ fn build_globs(patterns: &[String]) -> Result<Option<globset::GlobSet>> {
 /// Project-relative, `/`-separated path. `None` when `abs` escapes `root`.
 pub fn relative(root: &Path, abs: &Path) -> Option<String> {
     let rel = abs.strip_prefix(root).ok()?;
-    let s = rel.to_string_lossy().replace('\\', "/");
+    let s = forward_slashes(&rel.to_string_lossy());
     if s.is_empty() { None } else { Some(s) }
 }
 

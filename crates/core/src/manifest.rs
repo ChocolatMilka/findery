@@ -20,6 +20,7 @@ use crate::ids::{ModelAlias, ProjectId};
 use crate::intent::{IntentLibrary, IntentOverride, QueryTask};
 use crate::model::filter::CompiledFilter;
 use crate::model::{SearchFilter, is_bucket_name};
+use crate::support::path_map::forward_slashes;
 use crate::{Error, Result};
 
 /// The file name a project's manifest lives under, relative to the project root.
@@ -71,10 +72,10 @@ impl BucketRef {
     pub fn resolved_path(&self, root: &str) -> Option<String> {
         let path = self.path.as_deref()?;
         if is_absolute(path) {
-            return Some(normalize_separators(path));
+            return Some(forward_slashes(path));
         }
         let base = root.trim_end_matches(['/', '\\']);
-        Some(format!("{base}/{}", normalize_separators(path)))
+        Some(format!("{base}/{}", forward_slashes(path)))
     }
 
     fn validate(&self) -> Result<()> {
@@ -102,10 +103,6 @@ fn is_absolute(path: &str) -> bool {
     path.starts_with('/')
         || path.starts_with('\\')
         || (bytes.len() >= 3 && bytes[1] == b':' && matches!(bytes[2], b'/' | b'\\'))
-}
-
-fn normalize_separators(path: &str) -> String {
-    path.replace('\\', "/")
 }
 
 /// What a bucket reference resolves to: the name it is known by, and the file
@@ -200,7 +197,7 @@ impl BucketRef {
 /// `D:/x/team.db` and `d:/x/team.db` together; the suffix keeps two `team.db` in
 /// different directories apart.
 fn name_from_path(path: &str) -> Result<String> {
-    let normalized = normalize_separators(path).to_lowercase();
+    let normalized = forward_slashes(path).to_lowercase();
     let file = normalized.rsplit('/').next().unwrap_or("bucket");
     let stem = file.strip_suffix(".db").unwrap_or(file);
     let digest = blake3::hash(normalized.as_bytes()).to_hex();

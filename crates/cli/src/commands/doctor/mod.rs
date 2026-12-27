@@ -12,10 +12,12 @@
 mod index;
 
 use findery_core::model::Project;
+use findery_core::support::path_map::forward_slashes;
 use findery_core::{Error, Result};
 
 use findery_client::Client;
 use findery_client::daemon;
+use findery_client::resolve;
 
 use crate::ui::style::Paint;
 
@@ -212,16 +214,11 @@ fn here(projects: &[Project]) -> Check {
         );
     }
     let cwd = crate::workspace::scope::cwd().unwrap_or_default();
-    let covering = projects
-        .iter()
-        .filter(|p| findery_core::support::path_map::is_within(&p.host_root, &cwd))
-        .max_by_key(|p| findery_core::support::path_map::normalize(&p.host_root).len());
-    match covering {
-        Some(project) => Check::good(
+    match resolve::deepest_root(projects, &cwd) {
+        Some(id) => Check::good(
             "here",
             format!(
-                "`{}` covers this directory ({} project(s) indexed)",
-                project.id,
+                "`{id}` covers this directory ({} project(s) indexed)",
                 projects.len()
             ),
         ),
@@ -266,8 +263,8 @@ fn buckets_check(buckets: &[findery_core::api::BucketInfo]) -> Check {
 /// The daemon wins — its answer is which file holds the row.
 fn manifest_check(projects: &[Project]) -> Option<Check> {
     let cwd = std::env::current_dir().ok()?;
-    let found = findery_client::resolve::discover_manifest(&cwd).ok()??;
-    let root = found.root.display().to_string().replace('\\', "/");
+    let found = resolve::discover_manifest(&cwd).ok()??;
+    let root = forward_slashes(&found.root.display().to_string());
     let path = crate::workspace::manifest::path_of(&found.root)
         .display()
         .to_string();
