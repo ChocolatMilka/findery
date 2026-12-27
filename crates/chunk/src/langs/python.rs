@@ -14,7 +14,7 @@ use findery_core::model::{ChunkKind, Lang, RawChunk};
 use findery_core::traits::Chunker;
 
 use super::module_name;
-use crate::sizing::{MAX_NESTING, drop_empty, merge_small, split_windows};
+use crate::sizing::{MAX_NESTING, drop_empty, item_within_budget, merge_small};
 
 /// Splits Python source into items.
 pub struct PythonChunker;
@@ -305,19 +305,15 @@ impl File<'_> {
         symbol: Option<String>,
         breadcrumb: Option<String>,
     ) -> Vec<RawChunk> {
-        let text = self.text(range);
-        let start_line = (range.start + 1) as u32;
-        match text.len() > self.cfg.max_chars {
-            true => split_windows(&text, start_line, kind, symbol, breadcrumb, self.cfg),
-            false => vec![RawChunk {
-                kind,
-                symbol,
-                breadcrumb,
-                start_line,
-                end_line: end_line_of(self.lines, range),
-                text: text.trim_end().to_string(),
-            }],
-        }
+        let item = RawChunk {
+            kind,
+            symbol,
+            breadcrumb,
+            start_line: (range.start + 1) as u32,
+            end_line: end_line_of(self.lines, range),
+            text: self.text(range),
+        };
+        item_within_budget(item, self.cfg)
     }
 
     /// The line just past the `class …:` statement opening at `anchor`, over

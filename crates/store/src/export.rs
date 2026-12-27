@@ -6,21 +6,24 @@
 //! read: JSONL for a one-shot load, or a raw `float32` matrix plus sidecar
 //! metadata for `numpy.fromfile` and friends.
 
-use std::path::{Path, PathBuf};
+use std::collections::HashMap;
+use std::path::Path;
 
 use serde::{Deserialize, Serialize};
-use tokio::io::AsyncWriteExt;
+use tokio::fs::File;
+use tokio::io::{AsyncWriteExt, BufWriter};
 
 use findery_core::ids::ProjectId;
+use findery_core::model::Chunk;
 use findery_core::{Error, Result};
 
-use crate::bucket::Bucket;
+use crate::bucket::{Bucket, vec_to_blob};
 
 /// On-disk shape of an export.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ExportFormat {
-    /// One JSON object per line, vector inlined. Portable, ~14 bytes/float.
+    /// One JSON object per line, vector inlined.
     #[default]
     Jsonl,
     /// A single JSON array. Convenient, but loads whole into memory.
@@ -69,6 +72,25 @@ struct Manifest<'a> {
     metric: &'static str,
 }
 
+impl<'a> Manifest<'a> {
+    fn new(project: &'a ProjectId, model: &'a str, recipe: &'a str, totals: &Totals) -> Self {
+        Self {
+            project: project.as_str(),
+            model,
+            recipe,
+            dim: totals.dim,
+            count: totals.vectors,
+            dtype: "float32",
+            layout: "row-major",
+            normalized: true,
+            metric: "cosine",
+        }
+    }
+}
+
+/// Chunks whose vectors are in RAM at once during an export.
+const EXPORT_BATCH: usize = 512;
+
 /// Exports one project's vectors and metadata into `dest_dir/<project>/`.
 pub async fn export_project(
     bucket: &Bucket,
@@ -79,114 +101,193 @@ pub async fn export_project(
     dest_dir: &Path,
 ) -> Result<ExportReport> {
     let chunks = bucket.all_chunks(project).await?;
-    let hashes: Vec<_> = chunks.iter().map(|c| c.content_hash.clone()).collect();
-    let vectors = bucket.cached_vectors(recipe, hashes).await?;
-
-    let dir: PathBuf = dest_dir.join(project.as_str());
+    let dir = dest_dir.join(project.as_str());
     tokio::fs::create_dir_all(&dir).await?;
 
-    let dim = vectors.values().next().map(Vec::len).unwrap_or(0);
-    let mut written = Vec::new();
-    let mut matched = 0u64;
-    let mut bytes = 0u64;
-
-    match format {
-        ExportFormat::Jsonl | ExportFormat::Json => {
-            let name = if format == ExportFormat::Jsonl {
-                "vectors.jsonl"
-            } else {
-                "vectors.json"
-            };
-            let path = dir.join(name);
-            let mut out = tokio::fs::File::create(&path).await?;
-            if format == ExportFormat::Json {
-                out.write_all(b"[\n").await?;
-            }
-            let mut first = true;
-            for chunk in &chunks {
-                let Some(vector) = vectors.get(chunk.content_hash.as_str()) else {
-                    continue;
-                };
-                matched += 1;
-                let line = serde_json::to_string(&Record::new(chunk, vector))?;
-                if format == ExportFormat::Json && !first {
-                    out.write_all(b",\n").await?;
-                }
-                out.write_all(line.as_bytes()).await?;
-                if format == ExportFormat::Jsonl {
-                    out.write_all(b"\n").await?;
-                }
-                bytes += line.len() as u64 + 1;
-                first = false;
-            }
-            if format == ExportFormat::Json {
-                out.write_all(b"\n]\n").await?;
-            }
-            out.flush().await?;
-            written.push(name.to_string());
-        }
-        ExportFormat::Binary => {
-            let vec_path = dir.join("vectors.f32");
-            let meta_path = dir.join("meta.jsonl");
-            let mut vec_out = tokio::fs::File::create(&vec_path).await?;
-            let mut meta_out = tokio::fs::File::create(&meta_path).await?;
-            for chunk in &chunks {
-                let Some(vector) = vectors.get(chunk.content_hash.as_str()) else {
-                    continue;
-                };
-                if vector.len() != dim {
-                    return Err(Error::Store(format!(
-                        "chunk {} has {} dimensions, expected {dim}",
-                        chunk.id,
-                        vector.len()
-                    )));
-                }
-                matched += 1;
-                let mut raw = Vec::with_capacity(dim * 4);
-                for x in vector {
-                    raw.extend_from_slice(&x.to_le_bytes());
-                }
-                vec_out.write_all(&raw).await?;
-                bytes += raw.len() as u64;
-
-                let line = serde_json::to_string(&Record::new(chunk, &[]))?;
-                meta_out.write_all(line.as_bytes()).await?;
-                meta_out.write_all(b"\n").await?;
-            }
-            vec_out.flush().await?;
-            meta_out.flush().await?;
-
-            let manifest = Manifest {
-                project: project.as_str(),
-                model,
-                recipe,
-                dim,
-                count: matched,
-                dtype: "float32",
-                layout: "row-major",
-                normalized: true,
-                metric: "cosine",
-            };
-            let manifest_path = dir.join("manifest.json");
-            tokio::fs::write(&manifest_path, serde_json::to_vec_pretty(&manifest)?).await?;
-            written.extend([
-                "vectors.f32".into(),
-                "meta.jsonl".into(),
-                "manifest.json".into(),
-            ]);
-        }
+    let mut output = Output::create(format, &dir).await?;
+    let mut totals = Totals::default();
+    for batch in chunks.chunks(EXPORT_BATCH) {
+        let hashes = batch.iter().map(|c| c.content_hash.clone()).collect();
+        let vectors = bucket.cached_vectors(recipe, hashes).await?;
+        write_batch(&mut output, &mut totals, batch, &vectors).await?;
     }
+    let files = match output {
+        Output::Json(json) => json.finish().await?,
+        Output::Binary(binary) => {
+            let manifest = Manifest::new(project, model, recipe, &totals);
+            binary.finish(&dir, &manifest).await?
+        }
+    };
 
     Ok(ExportReport {
         project: project.to_string(),
         format: format.as_str().to_string(),
         directory: dir.display().to_string(),
-        files: written,
+        files,
         chunks: chunks.len() as u64,
-        vectors: matched,
-        dim,
-        bytes,
+        vectors: totals.vectors,
+        dim: totals.dim,
+        bytes: totals.bytes,
     })
+}
+
+#[derive(Default)]
+struct Totals {
+    vectors: u64,
+    dim: usize,
+    bytes: u64,
+}
+
+async fn write_batch(
+    output: &mut Output,
+    totals: &mut Totals,
+    batch: &[Chunk],
+    vectors: &HashMap<String, Vec<f32>>,
+) -> Result<()> {
+    for chunk in batch {
+        // A chunk not embedded under this recipe is left out of the export.
+        let Some(vector) = vectors.get(chunk.content_hash.as_str()) else {
+            continue;
+        };
+        totals.bytes += match output {
+            Output::Json(json) => json.write(chunk, vector).await?,
+            Output::Binary(binary) => binary.write(chunk, vector).await?,
+        };
+        totals.vectors += 1;
+        totals.dim = vector.len();
+    }
+    Ok(())
+}
+
+/// The files being written. `write` returns the bytes a row took, `finish` the
+/// names of the files.
+enum Output {
+    Json(JsonOutput),
+    Binary(BinaryOutput),
+}
+
+impl Output {
+    async fn create(format: ExportFormat, dir: &Path) -> Result<Self> {
+        Ok(match format {
+            ExportFormat::Jsonl => {
+                Self::Json(JsonOutput::create(dir, "vectors.jsonl", JSON_LINES).await?)
+            }
+            ExportFormat::Json => {
+                Self::Json(JsonOutput::create(dir, "vectors.json", JSON_ARRAY).await?)
+            }
+            ExportFormat::Binary => Self::Binary(BinaryOutput::create(dir).await?),
+        })
+    }
+}
+
+/// What surrounds the rows of a JSON file.
+struct Layout {
+    open: &'static str,
+    between: &'static str,
+    row_end: &'static str,
+    close: &'static str,
+}
+
+const JSON_LINES: Layout = Layout {
+    open: "",
+    between: "",
+    row_end: "\n",
+    close: "",
+};
+
+const JSON_ARRAY: Layout = Layout {
+    open: "[\n",
+    between: ",\n",
+    row_end: "",
+    close: "\n]\n",
+};
+
+struct JsonOutput {
+    name: &'static str,
+    file: BufWriter<File>,
+    layout: Layout,
+    /// Written before the next row: `between`, except ahead of the first one.
+    separator: &'static str,
+}
+
+impl JsonOutput {
+    async fn create(dir: &Path, name: &'static str, layout: Layout) -> Result<Self> {
+        let mut file = create_file(dir, name).await?;
+        file.write_all(layout.open.as_bytes()).await?;
+        Ok(Self {
+            name,
+            file,
+            layout,
+            separator: "",
+        })
+    }
+
+    async fn write(&mut self, chunk: &Chunk, vector: &[f32]) -> Result<u64> {
+        let json = serde_json::to_string(&Record::new(chunk, vector))?;
+        let row = [self.separator, &json, self.layout.row_end].concat();
+        self.file.write_all(row.as_bytes()).await?;
+        self.separator = self.layout.between;
+        Ok(row.len() as u64)
+    }
+
+    async fn finish(mut self) -> Result<Vec<String>> {
+        self.file.write_all(self.layout.close.as_bytes()).await?;
+        self.file.flush().await?;
+        Ok(vec![self.name.into()])
+    }
+}
+
+/// Raw vectors, one metadata line per vector in the same order, and the manifest
+/// that says how to read them.
+struct BinaryOutput {
+    vectors: BufWriter<File>,
+    meta: BufWriter<File>,
+    /// Width of the rows, set by the first.
+    dim: Option<usize>,
+}
+
+impl BinaryOutput {
+    async fn create(dir: &Path) -> Result<Self> {
+        Ok(Self {
+            vectors: create_file(dir, "vectors.f32").await?,
+            meta: create_file(dir, "meta.jsonl").await?,
+            dim: None,
+        })
+    }
+
+    async fn write(&mut self, chunk: &Chunk, vector: &[f32]) -> Result<u64> {
+        // The file is a matrix: one row of another width shifts all the next.
+        let (dim, expected) = (vector.len(), *self.dim.get_or_insert(vector.len()));
+        if dim != expected {
+            return Err(Error::Store(format!(
+                "chunk {} has {dim} dimensions, expected {expected}",
+                chunk.id
+            )));
+        }
+
+        let raw = vec_to_blob(vector);
+        self.vectors.write_all(&raw).await?;
+        let meta = serde_json::to_string(&Record::new(chunk, &[]))?;
+        self.meta.write_all(meta.as_bytes()).await?;
+        self.meta.write_all(b"\n").await?;
+        Ok(raw.len() as u64)
+    }
+
+    async fn finish(mut self, dir: &Path, manifest: &Manifest<'_>) -> Result<Vec<String>> {
+        self.vectors.flush().await?;
+        self.meta.flush().await?;
+        let json = serde_json::to_vec_pretty(manifest)?;
+        tokio::fs::write(dir.join("manifest.json"), json).await?;
+        Ok(vec![
+            "vectors.f32".into(),
+            "meta.jsonl".into(),
+            "manifest.json".into(),
+        ])
+    }
+}
+
+async fn create_file(dir: &Path, name: &str) -> Result<BufWriter<File>> {
+    Ok(BufWriter::new(File::create(dir.join(name)).await?))
 }
 
 /// One exported row. `vector` is skipped when empty so the binary sidecar stays
@@ -210,7 +311,7 @@ struct Record<'a> {
 }
 
 impl<'a> Record<'a> {
-    fn new(chunk: &'a findery_core::model::Chunk, vector: &'a [f32]) -> Self {
+    fn new(chunk: &'a Chunk, vector: &'a [f32]) -> Self {
         Self {
             id: chunk.id.as_str(),
             path: &chunk.path,
@@ -230,25 +331,16 @@ impl<'a> Record<'a> {
 #[cfg(test)]
 mod tests {
     use findery_core::ids::{ChunkId, ContentHash};
-    use findery_core::model::{Chunk, ChunkKind, Lang, Project, ProjectSpec};
+    use findery_core::model::{ChunkKind, Lang};
 
     use super::*;
+    use crate::test_support::project;
 
     async fn seeded() -> (Bucket, ProjectId, tempfile::TempDir) {
         let cat = Bucket::open_in_memory().expect("bucket");
-        let p = ProjectId::new("demo").expect("id");
-        cat.put_project(&Project {
-            id: p.clone(),
-            name: "demo".into(),
-            bucket: cat.name().to_string(),
-            model: None,
-            spec: ProjectSpec::default(),
-            host_root: "C:/demo".into(),
-            created_at: 1,
-            updated_at: 1,
-        })
-        .await
-        .expect("project");
+        let demo = project("demo");
+        cat.put_project(&demo).await.expect("project");
+        let p = demo.id;
 
         let text = "fn main() {}";
         let hash = ContentHash::of(text.as_bytes());
@@ -289,6 +381,32 @@ mod tests {
         let row: serde_json::Value = serde_json::from_str(body.trim()).expect("parse");
         assert_eq!(row["path"], "src/main.rs");
         assert_eq!(row["vector"].as_array().expect("vector").len(), 4);
+    }
+
+    #[tokio::test]
+    async fn json_exports_parse_whatever_their_number_of_rows() {
+        let (cat, p, dir) = seeded().await;
+        let mut second = cat.all_chunks(&p).await.expect("chunks").remove(0);
+        second.id = ChunkId::derive(&p, "src/lib.rs", 0);
+        second.path = "src/lib.rs".into();
+        cat.replace_file_chunks(&p, "src/lib.rs", vec![second])
+            .await
+            .expect("chunks");
+
+        for (recipe, rows) in [("r:4", 2), ("other:4", 0)] {
+            for format in [ExportFormat::Json, ExportFormat::Jsonl] {
+                export_project(&cat, &p, recipe, "m", format, dir.path())
+                    .await
+                    .expect("export");
+            }
+            let read = |name: &str| {
+                std::fs::read_to_string(dir.path().join("demo").join(name)).expect("read back")
+            };
+            let array: Vec<serde_json::Value> =
+                serde_json::from_str(&read("vectors.json")).expect("one array");
+            assert_eq!(array.len(), rows);
+            assert_eq!(read("vectors.jsonl").lines().count(), rows);
+        }
     }
 
     #[tokio::test]

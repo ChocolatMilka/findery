@@ -262,8 +262,27 @@ mod tests {
 #[cfg(test)]
 mod test_support {
     use findery_core::config::bucket_path;
+    use findery_core::ids::ProjectId;
+    use findery_core::model::{DEFAULT_BUCKET, Project, ProjectSpec};
 
     use super::*;
+
+    /// A registered project with nothing indexed yet.
+    pub(crate) fn project(id: &str) -> Project {
+        Project {
+            id: ProjectId::new(id).expect("id"),
+            name: id.to_string(),
+            bucket: DEFAULT_BUCKET.into(),
+            model: None,
+            spec: ProjectSpec {
+                root: format!("/workspaces/{id}"),
+                ..ProjectSpec::default()
+            },
+            host_root: format!("C:/{id}"),
+            created_at: 1,
+            updated_at: 1,
+        }
+    }
 
     /// Opens (creating) the bucket a name derives, the way tests set one up.
     pub(crate) fn open_bucket(cfg: &StoreConfig, name: &str) -> Result<Bucket> {

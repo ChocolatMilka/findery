@@ -438,6 +438,43 @@ Pairs and duplicates point into `legs` by `HitRef { leg, hit }`. A hit whose
 vector the cache does not hold (a degraded search) is left out, with a warning.
 The thresholds depend on the model's similarity scale; tune them per profile.
 
+### Copies across a project (`duplicates/`)
+
+`Indexer::duplicates` compares every chunk with every other and embeds nothing.
+Two chunks are copies when both hold:
+
+- they are close in **meaning** — the cosine of their vectors reaches
+  `search.duplicate_min` (0.85)
+- they share their **words** — at least `search.duplicate_min_overlap` (0.5) of
+  them, comment lines aside, repeats counted
+
+Either one alone is noise: on this repository, the vectors alone gave 881 pairs,
+and both together give 210, gathered in 128 groups.
+
+What is compared, unless the request says otherwise: code (no Markdown, TOML or
+JSON), items only (no test, no module header, no plain text), of at least
+`search.duplicate_min_lines` (5) lines. Two chunks that share lines of one file
+— an item and what it contains — are never a pair.
+
+Pairs are **grouped**, best first: a free chunk joins the group of the first
+copy it has, so seven copies are one finding and not twenty-one. A chunk
+belongs to one group.
+
+The vectors come from the content-addressed cache, so the answer is the same
+whatever the vector backend. A chunk the cache holds no vector for is left out,
+with a warning.
+
+The time grows with the **square** of what is compared. The scan runs on every
+core, over one byte per dimension; `search.max_duplicate_chunks` (50,000)
+refuses more, and says to narrow. Measured with `findery duplicates` on a
+release build, at 1024 dimensions:
+
+| Chunks compared | Time |
+|---|---|
+| 1,555 | 0.07 s |
+| 10,055 | 1.0 s |
+| 19,179 | 2.9 s |
+
 ### The fusion
 
 Reciprocal Rank Fusion on **rank**, not on score:

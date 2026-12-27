@@ -76,6 +76,7 @@ pub const INSTRUCTIONS: &str = "findery indexes this codebase by meaning and by 
 | everything a review, refactor, doc check or security pass must read | search {query, intent: review / refactor / doc-sync / divergence / security / onboard} — or the prompts of the same names |
 | an exact identifier or message | search {query, mode: \"keyword\"}; grep when you need every occurrence |
 | the rest of a hit, or the lines around it | read {locator: \"path:L12-L40\", context: 20} |
+| code written twice, a helper that may already exist | duplicates {paths: [...]} |
 | which files exist under a path | read {glob: \"crates/**/*.rs\"} |
 | a file you are about to edit | your own Read tool |
 | results that miss code you just wrote | sync {paths: [...]} |
@@ -142,7 +143,7 @@ mod tests {
     }
 
     #[test]
-    fn the_instructions_are_a_decision_table_over_the_five_tools() {
+    fn the_instructions_are_a_decision_table_over_the_six_tools() {
         for tool in ["search {", "read {", "sync {"] {
             assert!(INSTRUCTIONS.contains(tool), "{tool}");
         }

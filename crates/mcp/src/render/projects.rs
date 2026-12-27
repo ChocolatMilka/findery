@@ -5,8 +5,9 @@ use findery_core::api::{IntentInfo, Job, ModelHealth};
 use findery_core::ids::ProjectId;
 use findery_core::intent::IntentKind;
 use findery_core::model::{IndexStats, LangShare, Project};
+use findery_core::support::text::join_and;
 
-use super::{ago, clip, lang_name};
+use super::{ago, clip};
 
 /// Languages a summary line names before it stops.
 const SHOWN_LANGS: usize = 4;
@@ -246,11 +247,11 @@ pub fn intents(project: &ProjectId, list: &[IntentInfo]) -> String {
 
 /// The display name of the languages a project mixes, for a prompt.
 pub fn language_names(langs: &[LangShare]) -> String {
-    let names: Vec<String> = langs
+    let names: Vec<&str> = langs
         .iter()
-        .map(|s| lang_name(s.lang).to_string())
+        .map(|share| share.lang.display_name())
         .collect();
-    super::join_and(&names)
+    join_and(&names)
 }
 
 #[cfg(test)]

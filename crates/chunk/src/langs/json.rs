@@ -13,7 +13,7 @@ use findery_core::traits::Chunker;
 
 use crate::items::{LineIndex, Span};
 use crate::scanner::{Lexicon, is_comment_at, skip_opaque};
-use crate::sizing::{drop_empty, merge_small, split_windows};
+use crate::sizing::{drop_empty, merge_small, within_budget};
 
 /// How far the recursion goes before a member is windowed instead. A JSON
 /// document nested deeper than this is data, not structure worth naming.
@@ -108,18 +108,15 @@ fn leaf(
     } else {
         ChunkKind::Text
     };
-    if text.len() <= cfg.max_chars {
-        out.push(RawChunk {
-            kind,
-            symbol: key.clone(),
-            breadcrumb: key,
-            start_line,
-            end_line: index.line_of(span.end.saturating_sub(1)),
-            text: text.to_string(),
-        });
-    } else {
-        out.extend(split_windows(text, start_line, kind, key.clone(), key, cfg));
-    }
+    let member = RawChunk {
+        kind,
+        symbol: key.clone(),
+        breadcrumb: key,
+        start_line,
+        end_line: index.line_of(span.end.saturating_sub(1)),
+        text: text.to_string(),
+    };
+    out.extend(within_budget(member, cfg));
 }
 
 /// One member of a container, with its key when the container is an object.

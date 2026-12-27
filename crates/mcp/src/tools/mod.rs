@@ -1,7 +1,8 @@
-//! The five tools. Each reads its arguments strictly, resolves the project
+//! The six tools. Each reads its arguments strictly, resolves the project
 //! when none was named, makes the daemon calls it needs, and renders the
 //! answer. None decides anything the daemon should (CONV-002).
 
+mod duplicates;
 mod note;
 mod projects;
 mod read;
@@ -27,6 +28,7 @@ pub async fn call(session: &Session, name: &str, raw: &Value) -> Result<String> 
     let args = Args::new(name, raw, &declared)?;
     match name {
         "search" => search::run(session, &args).await,
+        "duplicates" => duplicates::run(session, &args).await,
         "read" => read::run(session, &args).await,
         "projects" => projects::run(session, &args).await,
         "sync" => sync::run(session, &args).await,

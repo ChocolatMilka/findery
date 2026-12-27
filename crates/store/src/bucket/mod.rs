@@ -7,7 +7,7 @@
 //! INTENT: rusqlite is synchronous, so every public method hops onto
 //! `spawn_blocking` through [`Bucket::with_conn`]. A single mutex serializes
 //! access, which is the right trade for a single-writer daemon: queries are
-//! indexed lookups, and vector search never touches this connection at all.
+//! indexed lookups, and a vector search only reads its shortlist here.
 //!
 //! The connection sits in an `Option` so that [`Bucket::close`] can end it for
 //! every clone at once. Without that, the OS lock on the file lasted as long as
@@ -18,16 +18,18 @@ mod cache;
 mod chunks;
 mod projects;
 pub(crate) mod schema;
+mod sql;
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
 use parking_lot::Mutex;
-use rusqlite::{Connection, OpenFlags};
+use rusqlite::{Connection, OpenFlags, OptionalExtension};
 
 use findery_core::{Error, Result};
 
+use self::sql::{SqlError, SqlResult};
 use crate::files::journal;
 
 /// The `meta` key holding the Qdrant collection namespace of this file.
@@ -70,7 +72,7 @@ impl Bucket {
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent)?;
         }
-        let conn = Connection::open(path).map_err(schema::sql)?;
+        let conn = Connection::open(path).map_err(SqlError::from)?;
         Self::wrap(conn, path, name)
     }
 
@@ -91,13 +93,13 @@ impl Bucket {
             path,
             OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX,
         )
-        .map_err(schema::sql)?;
+        .map_err(SqlError::from)?;
         Self::wrap(conn, path, name)
     }
 
     /// Opens an in-memory bucket. Tests only — nothing survives the process.
     pub fn open_in_memory() -> Result<Self> {
-        let conn = Connection::open_in_memory().map_err(schema::sql)?;
+        let conn = Connection::open_in_memory().map_err(SqlError::from)?;
         Self::wrap(
             conn,
             Path::new(":memory:"),
@@ -132,16 +134,16 @@ impl Bucket {
     ///
     /// The one path every query takes, so a closed bucket answers the same
     /// `NotFound` from every method of every clone.
-    pub async fn with_conn<T, F>(&self, f: F) -> Result<T>
+    async fn with_conn<T, F>(&self, f: F) -> Result<T>
     where
-        F: FnOnce(&Connection) -> Result<T> + Send + 'static,
+        F: FnOnce(&Connection) -> SqlResult<T> + Send + 'static,
         T: Send + 'static,
     {
         let (conn, name) = (self.conn.clone(), self.name.clone());
         tokio::task::spawn_blocking(move || {
             let guard = conn.lock();
             match guard.as_ref() {
-                Some(conn) => f(conn),
+                Some(conn) => Ok(f(conn)?),
                 None => Err(Error::NotFound(format!("bucket `{name}` was closed"))),
             }
         })
@@ -209,14 +211,12 @@ impl Bucket {
     pub async fn get_meta(&self, key: &str) -> Result<Option<String>> {
         let key = key.to_string();
         self.with_conn(move |c| {
-            let mut stmt = c
-                .prepare("SELECT value FROM meta WHERE key = ?1")
-                .map_err(schema::sql)?;
-            let mut rows = stmt.query([&key]).map_err(schema::sql)?;
-            match rows.next().map_err(schema::sql)? {
-                Some(row) => Ok(Some(row.get::<_, String>(0).map_err(schema::sql)?)),
-                None => Ok(None),
-            }
+            let value = c
+                .query_row("SELECT value FROM meta WHERE key = ?1", [&key], |row| {
+                    row.get(0)
+                })
+                .optional()?;
+            Ok(value)
         })
         .await
     }
@@ -228,9 +228,8 @@ impl Bucket {
             c.execute(
                 "INSERT INTO meta (key, value) VALUES (?1, ?2)
                  ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-                rusqlite::params![key, value],
-            )
-            .map_err(schema::sql)?;
+                [&key, &value],
+            )?;
             Ok(())
         })
         .await
@@ -297,70 +296,59 @@ pub fn read_project_ids_no_create(path: &Path, busy: Duration) -> Result<Vec<Str
         if !has_table(conn, "projects")? {
             return Ok(Vec::new());
         }
-        let mut stmt = conn
-            .prepare("SELECT id FROM projects ORDER BY id")
-            .map_err(schema::sql)?;
-        let ids = stmt
-            .query_map([], |r| r.get::<_, String>(0))
-            .map_err(schema::sql)?;
-        ids.collect::<std::result::Result<_, _>>()
-            .map_err(schema::sql)
+        let mut stmt = conn.prepare("SELECT id FROM projects ORDER BY id")?;
+        let ids = stmt.query_and_then([], |row| Ok(row.get("id")?))?;
+        ids.collect()
     })
 }
 
 /// Runs one read on a file that must exist, opened without `CREATE`, with
 /// `query_only` on, and closed before returning.
-fn peek<T>(path: &Path, busy: Duration, read: impl FnOnce(&Connection) -> Result<T>) -> Result<T> {
+fn peek<T>(
+    path: &Path,
+    busy: Duration,
+    read: impl FnOnce(&Connection) -> SqlResult<T>,
+) -> Result<T> {
     if !path.is_file() {
         return Err(Error::NotFound(format!(
             "no bucket file at {}",
             path.display()
         )));
     }
-    let conn = Connection::open_with_flags(
-        path,
-        OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX,
-    )
-    .or_else(|_| {
-        Connection::open_with_flags(
-            path,
-            OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
-        )
-    })
-    .map_err(schema::sql)?;
-    conn.busy_timeout(busy).map_err(schema::sql)?;
-    conn.pragma_update(None, "query_only", true)
-        .map_err(schema::sql)?;
+    let conn = open_query_only(path, busy)?;
     let value = read(&conn)?;
     conn.close()
         .map_err(|(_, e)| Error::Store(format!("cannot close {}: {e}", path.display())))?;
     Ok(value)
 }
 
-fn has_table(conn: &Connection, name: &str) -> Result<bool> {
-    let n: i64 = conn
-        .query_row(
-            "SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = ?1",
-            [name],
-            |r| r.get(0),
-        )
-        .map_err(schema::sql)?;
-    Ok(n > 0)
+fn open_query_only(path: &Path, busy: Duration) -> SqlResult<Connection> {
+    let open = |access| Connection::open_with_flags(path, access | OpenFlags::SQLITE_OPEN_NO_MUTEX);
+    let conn = open(OpenFlags::SQLITE_OPEN_READ_WRITE)
+        .or_else(|_| open(OpenFlags::SQLITE_OPEN_READ_ONLY))?;
+    conn.busy_timeout(busy)?;
+    conn.pragma_update(None, "query_only", true)?;
+    Ok(conn)
+}
+
+fn has_table(conn: &Connection, name: &str) -> SqlResult<bool> {
+    let query = "SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = ?1";
+    Ok(sql::count(conn, query, [name])? > 0)
 }
 
 /// `meta.embedding_recipe`, or `None` when the file has no `meta` table.
-pub(crate) fn read_recipe(conn: &Connection) -> Result<Option<String>> {
+pub(crate) fn read_recipe(conn: &Connection) -> SqlResult<Option<String>> {
     if !has_table(conn, "meta")? {
         return Ok(None);
     }
-    let mut stmt = conn
-        .prepare("SELECT value FROM meta WHERE key = 'embedding_recipe'")
-        .map_err(schema::sql)?;
-    let mut rows = stmt.query([]).map_err(schema::sql)?;
-    match rows.next().map_err(schema::sql)? {
-        Some(row) => Ok(Some(row.get::<_, String>(0).map_err(schema::sql)?)),
-        None => Ok(None),
-    }
+    let recipe = conn
+        .query_row(
+            "SELECT value FROM meta WHERE key = 'embedding_recipe'",
+            [],
+            |row| row.get(0),
+        )
+        .optional()?;
+    Ok(recipe)
 }
 
 /// Serializes a vector as little-endian `f32`.

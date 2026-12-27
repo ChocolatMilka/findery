@@ -213,8 +213,18 @@ gone, which is worse than having no BM25 leg at all.
 
 WAL + `synchronous = NORMAL`. A single `Mutex<Option<Connection>>`, every
 method hops onto `spawn_blocking` through `with_conn`. It's the right
-trade-off for a single-writer daemon: the queries are indexed lookups, and
-**vector search never touches this connection**.
+trade-off for a single-writer daemon: the queries are indexed lookups. A vector
+search scans in RAM and comes here only for the exact vectors of its shortlist.
+
+Rows named by a list of keys are read **one by one** on their primary key
+(`sql::first`), never by an `IN (...)` of every key. There is no round trip to
+save: 50 chunks take 0.4 ms instead of 0.1. And with an `IN`, the planner, which
+has no statistics, takes the project's index and reads every chunk of the
+project: 56 ms at 50k chunks.
+
+`chunks_fts` is only indexed by words. A changed file finds its full-text rows by
+matching the words of its path, then comparing the path itself
+(`delete_fts_rows`): 3 ms instead of 44 at 50k chunks.
 
 `Bucket::close()` ends the connection for **every clone at once**: it waits
 for a transaction in flight (same lock), takes the connection out, runs a
@@ -249,37 +259,83 @@ branch is switched back.
 
 ---
 
-## 2. The `sqlite` backend — exact in-memory scan
+## 2. The `sqlite` backend — a scan in RAM, ranked exactly
 
-Vectors are durable in the `vectors` table; search runs on a **contiguous
-`f32` matrix in RAM**, built lazily, L2-normalized. Cosine = dot product.
+Exact vectors are durable in the `vectors` table. RAM holds a **matrix** per
+project (`vectors/matrix.rs`), built the first time the project is **searched**:
+one signed byte per dimension, plus one scale per row. A sync keeps a warm matrix
+up to date and leaves a cold project cold, so indexing alone costs no RAM.
 
-The kernel uses eight independent accumulators to break the dependency
-chain and let LLVM emit vectorized FMAs.
+This is **not** "search with SQL". A search runs in two steps:
 
-This is **not** "search with SQL". SQLite only handles persistence.
+1. **Shortlist** — the query is quantized the same way and scored against every
+   row the filter accepts; the `2 × k` best survive (`SHORTLIST_FACTOR`).
+2. **Rank** — the exact `f32` vectors of the shortlist are read back, and their
+   cosine gives both the order and the scores that are returned.
+
+### What the matrix costs, and what it does not lose
+
+Measured on a real 50,484-chunk project at 1024 dims, daemon alone; medians of
+three alternated runs. The two search times also owe to the primary key of §1:
+
+|                              | `f32` matrix | `int8` matrix |
+|------------------------------|-------------:|--------------:|
+| RAM, after the searches      |       295 MB |     **75 MB** |
+| RAM, peak                    |       540 MB |     **76 MB** |
+| Four searches at once, cold  |        2.9 s |     **0.8 s** |
+| One search, warm, end to end |       107 ms |     **59 ms** |
+
+The cold figure depends on what the OS has cached of the file: it ranged from
+0.7 to 6.4 s.
+
+The answers are the same: 16 queries at `k = 50` returned the same 800 hits in
+the same order. Recall against the exact scan, over 24 embedded queries and 100
+stored vectors on each of two projects (50k and 85k chunks), `k` = 8, 40, 100:
+
+| Shortlist | Recall          |
+|-----------|-----------------|
+| `k`       | 0.964 – 0.990   |
+| `2 × k`   | **1.000**       |
+
+Three choices hold the memory down:
+
+- a matrix is allocated at its exact size when it loads, then grows by an
+  eighth: `Vec` would double, and leave up to half of it empty
+- rows are read one at a time (`Bucket::fold_vectors`), so the `f32` vectors are
+  never all in RAM, not even during a load
+- a load and the writes to `vectors` take turns: the legs of a search, which
+  start together, load a project once, and a load never misses a write
+
+A matrix is **not** evicted when its project goes idle. Reading one back from a
+disk that has not cached it takes seconds (9 s for 50k chunks), which is a poor
+trade for 1 kB per chunk.
 
 ### The numbers — `make bench` (release, re-run on your own machine)
 
-| Chunks  | Dim  | RAM      | Naive    | Shipped kernel |
-|---------|------|----------|----------|----------------|
-| 10,000  | 1024 | 41 MB    | 3.6 ms   | **2.4 ms**     |
-| 50,000  | 1024 | 205 MB   | 18.2 ms  | **12.1 ms**    |
-| 200,000 | 1024 | 819 MB   | 73.9 ms  | **50.1 ms**    |
-| 10,000  | 2560 | 102 MB   | 9.1 ms   | **5.7 ms**     |
-| 50,000  | 2560 | 512 MB   | 44.6 ms  | **28.1 ms**    |
-| 200,000 | 2560 | 2,048 MB | 182.2 ms | **113.7 ms**   |
+One query scored against every chunk of a project. `int8` is what findery keeps
+in RAM, one byte per dimension; `f32` is the same scan over the full vectors, for
+comparison. A quarter of the RAM, for about the same time:
+
+|  Chunks | Dimensions | RAM, `f32` | RAM, `int8` | Scan time, `f32` | Scan time, `int8` |
+|--------:|-----------:|-----------:|------------:|-----------------:|------------------:|
+|  10,000 |       1024 |      41 MB |   **10 MB** |           0.6 ms |        **1.0 ms** |
+|  50,000 |       1024 |     205 MB |   **51 MB** |           5.6 ms |        **5.0 ms** |
+| 200,000 |       1024 |     819 MB |  **205 MB** |          19.1 ms |       **21.2 ms** |
+|  10,000 |       2560 |     102 MB |   **26 MB** |           2.2 ms |        **2.5 ms** |
+|  50,000 |       2560 |     512 MB |  **128 MB** |          11.2 ms |       **12.8 ms** |
+| 200,000 |       2560 |   2,048 MB |  **512 MB** |          44.7 ms |       **53.1 ms** |
 
 Order of magnitude: a ~500 k-line Rust workspace produces ~40–60 k chunks.
 
-So we're **under 15 ms per query**, below the latency floor of the agent
-asking the question, with **exact** recall and zero extra service.
+So the scan stays **around 5 ms per query**, below the latency floor of the agent
+asking the question. Quantizing buys memory, not speed: the two kernels are on
+par.
 
 ### Why not an embedded ANN index
 
 Also measured, with `hnsw_rs` (20,000 vectors, 1024 dims, release):
 
-- search: **1.14 ms/query** — 4x faster than the scan, effectively
+- search: **1.14 ms/query** — faster than the scan
 - build: **76 seconds** for 20,000 vectors
 
 That's the wrong trade-off **here**. A code index mutates constantly: every
@@ -365,9 +421,9 @@ search silently returning nothing.
 |-------------------------------------|---------------------------|
 | < ~150 k chunks, one machine        | `sqlite`                  |
 | Measured latency > 50 ms            | `qdrant`                  |
-| Daemon RAM is a problem             | `qdrant` (+ quantization) |
+| Daemon RAM is a problem             | `qdrant`                  |
 | Multiple machines on a shared index | `qdrant`                  |
-| Exact recall required               | `sqlite`                  |
+| Exact recall required               | `sqlite` (measured, §2)   |
 
 Switching = changing `FINDERY_STORE_BACKEND` and re-running a sync. The bucket
 doesn't move, and since vectors are cached, **the sync re-embeds nothing**.
@@ -377,7 +433,8 @@ doesn't move, and since vectors are cached, **the sync re-embeds nothing**.
 ## 4. Export — never locked in
 
 `export_project()` reads the **bucket** (chunks + cache), so it works
-identically regardless of which backend is live.
+identically regardless of which backend is live. Vectors are read 512 chunks at a
+time; the chunk texts are all in RAM.
 
 | Format   | Files                                          | For                                  |
 |----------|------------------------------------------------|--------------------------------------|

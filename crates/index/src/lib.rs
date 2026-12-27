@@ -10,6 +10,7 @@
 //! `detach` must wait for", which is why the jobs and the watchers live here,
 //! where a drain can reach them.
 
+mod duplicates;
 pub mod gates;
 pub mod jobs;
 mod lifecycle;
@@ -40,6 +41,7 @@ use findery_core::config::Config;
 use findery_core::ids::ProjectId;
 use findery_core::model::{SearchRequest, SyncMode, SyncReport};
 use findery_core::support::path_map::PathMapper;
+use findery_core::support::path_map::forward_slashes;
 use findery_core::{Error, Result};
 
 use findery_store::files::registry::Registry;
@@ -213,7 +215,7 @@ async fn adopt(
 /// INTENT: this string arrives from an MCP tool call. `../../etc/passwd` must
 /// die here, before it becomes a `root.join(..)`.
 pub(crate) fn sanitize_rel(raw: &str) -> Result<String> {
-    let cleaned = raw.trim().replace('\\', "/");
+    let cleaned = forward_slashes(raw.trim());
     let cleaned = cleaned.trim_start_matches('/').to_string();
     if cleaned.is_empty() {
         return Err(Error::Invalid("path must not be empty".into()));

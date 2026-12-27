@@ -1,170 +1,152 @@
-//! SQLite-backed vector store: durable rows, warm in-memory matrix.
+//! SQLite-backed vector store: durable `f32` rows, a quantized matrix in RAM.
 //!
-//! INTENT: for a codebase index, an ANN structure is over-engineering. A repo
-//! of 50k chunks at 1024 dims is 200 MB of contiguous `f32`; a full scan with
-//! normalized vectors is one dot product per row and lands in a few tens of
-//! milliseconds — under the latency floor of the agent asking the question,
-//! with exact recall and zero extra services. When a corpus outgrows that, the
-//! Qdrant backend takes over behind the same trait.
+//! INTENT: for a codebase index, an ANN structure is over-engineering. A scan
+//! of every chunk lands in a few milliseconds — under the latency floor of the
+//! agent asking the question — with zero extra services. When a corpus outgrows
+//! that, the Qdrant backend takes over behind the same trait.
 //!
-//! Durability lives in the `vectors` table; the matrix is a cache rebuilt on
-//! demand, so a crash loses nothing.
+//! A search runs in two steps:
+//!
+//! 1. the **matrix**, one byte per dimension, names a shortlist twice as long
+//!    as what was asked;
+//! 2. the **exact** vectors of that shortlist, read from the `vectors` table,
+//!    give the scores and the order that are returned.
+//!
+//! The matrix is a cache rebuilt on demand, so a crash loses nothing.
 
 use std::collections::HashMap;
 
 use parking_lot::RwLock;
+use tokio::sync::Mutex;
 
 use findery_core::ids::{ChunkId, ProjectId};
 use findery_core::model::filter::CompiledFilter;
 use findery_core::model::{ScoredChunk, SearchFilter};
-use findery_core::traits::{VectorPayload, VectorRecord, VectorStore};
+use findery_core::traits::{VectorRecord, VectorStore};
 use findery_core::{Error, Result};
 
+use super::kernel::cosine;
+use super::matrix::Matrix;
 use crate::bucket::Bucket;
+
+/// Rows shortlisted per result asked for. Quantization only ever swaps close
+/// neighbours: at 2, the measured recall is that of the exact scan
+/// (`.claude/docs/store/README.md` §2).
+const SHORTLIST_FACTOR: usize = 2;
 
 pub struct SqliteVectorStore {
     bucket: Bucket,
-    shards: RwLock<HashMap<String, Shard>>,
-}
-
-/// One project's vectors, laid out contiguously.
-struct Shard {
-    dim: usize,
-    /// `rows.len() * dim` floats, row-major, every row L2-normalized.
-    data: Vec<f32>,
-    slots: Vec<Slot>,
-    by_id: HashMap<String, usize>,
-    /// Tombstoned slots, reused before the matrix grows.
-    free: Vec<usize>,
-}
-
-struct Slot {
-    id: ChunkId,
-    payload: VectorPayload,
-    alive: bool,
-}
-
-impl Shard {
-    fn new(dim: usize) -> Self {
-        Self {
-            dim,
-            data: Vec::new(),
-            slots: Vec::new(),
-            by_id: HashMap::new(),
-            free: Vec::new(),
-        }
-    }
-
-    fn upsert(&mut self, id: &ChunkId, payload: VectorPayload, vector: &[f32]) {
-        let slot = match self.by_id.get(id.as_str()).copied() {
-            Some(i) => i,
-            None => match self.free.pop() {
-                Some(i) => {
-                    self.by_id.insert(id.to_string(), i);
-                    i
-                }
-                None => {
-                    let i = self.slots.len();
-                    self.slots.push(Slot {
-                        id: id.clone(),
-                        payload: payload.clone(),
-                        alive: true,
-                    });
-                    self.data.resize((i + 1) * self.dim, 0.0);
-                    self.by_id.insert(id.to_string(), i);
-                    i
-                }
-            },
-        };
-        self.slots[slot] = Slot {
-            id: id.clone(),
-            payload,
-            alive: true,
-        };
-        let start = slot * self.dim;
-        self.data[start..start + self.dim].copy_from_slice(vector);
-    }
-
-    fn remove(&mut self, id: &ChunkId) -> bool {
-        let Some(slot) = self.by_id.remove(id.as_str()) else {
-            return false;
-        };
-        self.slots[slot].alive = false;
-        self.free.push(slot);
-        true
-    }
-
-    fn alive(&self) -> u64 {
-        self.by_id.len() as u64
-    }
-
-    fn search(&self, query: &[f32], k: usize, filter: &CompiledFilter) -> Vec<ScoredChunk> {
-        let mut top = TopK::new(k);
-        let pass_through = filter.is_pass_through();
-        for (i, slot) in self.slots.iter().enumerate() {
-            if !slot.alive {
-                continue;
-            }
-            if !pass_through && !filter.matches(&slot.payload) {
-                continue;
-            }
-            let start = i * self.dim;
-            let row = &self.data[start..start + self.dim];
-            top.offer(dot(row, query), i);
-        }
-        top.into_sorted()
-            .into_iter()
-            .map(|(score, i)| ScoredChunk {
-                id: self.slots[i].id.clone(),
-                score,
-            })
-            .collect()
-    }
+    /// The projects searched since the daemon started.
+    matrices: RwLock<HashMap<ProjectId, Matrix>>,
+    /// Held by whoever loads a matrix or writes the table behind it, one at a
+    /// time: a load never misses a write, and the legs of a search, which start
+    /// together, load a cold project once.
+    turn: Mutex<()>,
 }
 
 impl SqliteVectorStore {
     pub fn new(bucket: Bucket) -> Self {
         Self {
             bucket,
-            shards: RwLock::new(HashMap::new()),
+            matrices: RwLock::new(HashMap::new()),
+            turn: Mutex::new(()),
         }
     }
 
-    /// Loads a project's matrix if it is not warm yet, holding it to `dim`.
-    ///
-    /// Every exit checks the width — warm, cold, or warmed by another task
-    /// meanwhile: an off-width vector scored against rows of another length is
-    /// a silent wrong answer.
+    /// Loads a project's matrix if it is not in RAM yet. Only a search needs
+    /// one: a write to a cold project leaves it cold.
     async fn warm(&self, project: &ProjectId, dim: usize) -> Result<()> {
-        let warm_width = self.shards.read().get(project.as_str()).map(|s| s.dim);
-        if let Some(width) = warm_width {
-            return same_width(project, width, dim);
+        if self.is_warm(project) {
+            return Ok(());
         }
-        let rows = self.bucket.load_vectors(project).await?;
-        let mut shards = self.shards.write();
-        if let Some(raced) = shards.get(project.as_str()) {
-            return same_width(project, raced.dim, dim);
+        let _turn = self.turn.lock().await;
+        if self.is_warm(project) {
+            return Ok(());
         }
-        let mut shard = Shard::new(dim);
-        for (id, payload, mut vector) in rows {
-            // Another embedding space, not a broken store: a 409 with the repair.
-            same_width(project, vector.len(), dim)?;
-            normalize(&mut vector);
-            shard.upsert(&id, payload, &vector);
-        }
-        tracing::info!(project = %project, vectors = shard.alive(), dim, "vector matrix warm");
-        shards.insert(project.to_string(), shard);
+
+        let matrix = self.load(project, dim).await?;
+        tracing::info!(
+            project = %project,
+            vectors = matrix.len(),
+            dim,
+            mb = matrix.code_bytes() / 1_000_000,
+            "vector matrix warm"
+        );
+        self.matrices.write().insert(project.clone(), matrix);
         Ok(())
+    }
+
+    fn is_warm(&self, project: &ProjectId) -> bool {
+        self.matrices.read().contains_key(project)
+    }
+
+    /// Refuses `dim` where the project holds vectors of another width: scored
+    /// against each other, they would be a silent wrong answer.
+    async fn check_width(&self, project: &ProjectId, dim: usize) -> Result<()> {
+        match self.bucket.vector_width(project).await? {
+            Some(stored) => same_width(project, stored, dim),
+            None => Ok(()),
+        }
+    }
+
+    /// Reads a project's vectors into a matrix, one row at a time: the exact
+    /// vectors are never all in RAM, not even while it loads.
+    async fn load(&self, project: &ProjectId, dim: usize) -> Result<Matrix> {
+        let rows = self.bucket.count_vectors(project).await? as usize;
+        let empty = Matrix::with_capacity(dim, rows);
+        let owner = project.clone();
+        self.bucket
+            .fold_vectors(project, empty, move |matrix, record| {
+                same_width(&owner, record.vector.len(), dim)?;
+                matrix.upsert(&record.id, record.payload, &record.vector);
+                Ok(())
+            })
+            .await
+    }
+
+    /// Names the candidates of a search: none when the project was dropped since
+    /// it was loaded.
+    fn shortlist(
+        &self,
+        project: &ProjectId,
+        query: &[f32],
+        limit: usize,
+        filter: &CompiledFilter,
+    ) -> Result<Vec<ChunkId>> {
+        let matrices = self.matrices.read();
+        let Some(matrix) = matrices.get(project) else {
+            return Ok(Vec::new());
+        };
+        same_width(project, matrix.dim(), query.len())?;
+        Ok(matrix.shortlist(query, limit, filter))
+    }
+
+    /// Scores `shortlist` on its exact vectors, best first.
+    async fn rank(
+        &self,
+        project: &ProjectId,
+        query: &[f32],
+        shortlist: Vec<ChunkId>,
+    ) -> Result<Vec<ScoredChunk>> {
+        let exact = self.bucket.vectors_of(project, shortlist).await?;
+        let mut ranked = Vec::with_capacity(exact.len());
+        for (id, vector) in exact {
+            let score = cosine(query, &vector);
+            ranked.push(ScoredChunk { id, score });
+        }
+        // Ties broken by id: the same query always answers in the same order.
+        ranked.sort_unstable_by(|a, b| b.score.total_cmp(&a.score).then_with(|| a.id.cmp(&b.id)));
+        Ok(ranked)
     }
 }
 
-/// Refuses vectors of `found` dimensions where the project holds `stored`.
+/// Refuses vectors of `found` dimensions where the project holds `stored`:
+/// another embedding space, not a broken store, so a 409 with the repair.
 fn same_width(project: &ProjectId, stored: usize, found: usize) -> Result<()> {
-    if stored == found {
-        Ok(())
-    } else {
-        Err(Error::width_mismatch(project, stored, found))
+    if stored != found {
+        return Err(Error::width_mismatch(project, stored, found));
     }
+    Ok(())
 }
 
 #[async_trait::async_trait]
@@ -174,39 +156,36 @@ impl VectorStore for SqliteVectorStore {
     }
 
     async fn ensure_project(&self, project: &ProjectId, dim: usize) -> Result<()> {
-        self.warm(project, dim).await
+        self.check_width(project, dim).await
     }
 
     async fn drop_project(&self, project: &ProjectId) -> Result<()> {
+        let _turn = self.turn.lock().await;
         self.bucket.clear_vectors(project).await?;
-        self.shards.write().remove(project.as_str());
+        self.matrices.write().remove(project);
         Ok(())
     }
 
     async fn upsert(&self, project: &ProjectId, records: &[VectorRecord]) -> Result<()> {
-        if records.is_empty() {
+        let Some(first) = records.first() else {
             return Ok(());
+        };
+        let dim = first.vector.len();
+        if let Some(odd) = records.iter().find(|r| r.vector.len() != dim) {
+            return Err(Error::Store(format!(
+                "upsert mixes {dim}-dim and {}-dim vectors",
+                odd.vector.len()
+            )));
         }
-        let dim = records[0].vector.len();
-        for r in records {
-            if r.vector.len() != dim {
-                return Err(Error::Store(format!(
-                    "upsert mixes {dim}-dim and {}-dim vectors",
-                    r.vector.len()
-                )));
-            }
-        }
-        self.warm(project, dim).await?;
-        self.bucket.put_vectors(project, records.to_vec()).await?;
 
-        let mut shards = self.shards.write();
-        let shard = shards
-            .get_mut(project.as_str())
-            .ok_or_else(|| Error::Internal(format!("shard `{project}` vanished")))?;
-        for r in records {
-            let mut v = r.vector.clone();
-            normalize(&mut v);
-            shard.upsert(&r.id, r.payload.clone(), &v);
+        let _turn = self.turn.lock().await;
+        self.check_width(project, dim).await?;
+        // Copied: the write runs on the blocking pool, which borrows nothing.
+        self.bucket.put_vectors(project, records.to_vec()).await?;
+        if let Some(matrix) = self.matrices.write().get_mut(project) {
+            for r in records {
+                matrix.upsert(&r.id, r.payload.clone(), &r.vector);
+            }
         }
         Ok(())
     }
@@ -215,10 +194,11 @@ impl VectorStore for SqliteVectorStore {
         if ids.is_empty() {
             return Ok(0);
         }
+        let _turn = self.turn.lock().await;
         let removed = self.bucket.delete_vectors(project, ids.to_vec()).await?;
-        if let Some(shard) = self.shards.write().get_mut(project.as_str()) {
+        if let Some(matrix) = self.matrices.write().get_mut(project) {
             for id in ids {
-                shard.remove(id);
+                matrix.remove(id);
             }
         }
         Ok(removed)
@@ -234,114 +214,27 @@ impl VectorStore for SqliteVectorStore {
         if k == 0 {
             return Ok(Vec::new());
         }
+        let filter = CompiledFilter::new(filter)?;
         self.warm(project, query.len()).await?;
-        let compiled = CompiledFilter::new(filter)?;
-        let mut normalized = query.to_vec();
-        normalize(&mut normalized);
 
-        let shards = self.shards.read();
-        let Some(shard) = shards.get(project.as_str()) else {
-            return Ok(Vec::new());
-        };
-        if shard.dim != normalized.len() {
-            return Err(Error::Store(format!(
-                "query has {} dimensions, index has {}",
-                normalized.len(),
-                shard.dim
-            )));
-        }
-        Ok(shard.search(&normalized, k, &compiled))
+        let shortlist = self.shortlist(project, query, k * SHORTLIST_FACTOR, &filter)?;
+        let mut ranked = self.rank(project, query, shortlist).await?;
+        ranked.truncate(k);
+        Ok(ranked)
     }
 
     async fn count(&self, project: &ProjectId) -> Result<u64> {
-        if let Some(shard) = self.shards.read().get(project.as_str()) {
-            return Ok(shard.alive());
+        if let Some(matrix) = self.matrices.read().get(project) {
+            return Ok(matrix.len() as u64);
         }
         self.bucket.count_vectors(project).await
-    }
-}
-
-// ---------------------------------------------------------------------------
-
-/// Bounded min-heap keeping the `k` best scores seen.
-struct TopK {
-    k: usize,
-    items: Vec<(f32, usize)>,
-}
-
-impl TopK {
-    fn new(k: usize) -> Self {
-        Self {
-            k,
-            items: Vec::with_capacity(k + 1),
-        }
-    }
-
-    fn offer(&mut self, score: f32, idx: usize) {
-        if self.k == 0 {
-            return;
-        }
-        if self.items.len() < self.k {
-            self.items.push((score, idx));
-            if self.items.len() == self.k {
-                self.items.sort_unstable_by(|a, b| a.0.total_cmp(&b.0));
-            }
-            return;
-        }
-        // Once full the vector stays sorted ascending, so `items[0]` is the
-        // weakest survivor and the comparison is a single float test.
-        if score <= self.items[0].0 {
-            return;
-        }
-        let pos = self
-            .items
-            .binary_search_by(|probe| probe.0.total_cmp(&score))
-            .unwrap_or_else(|e| e);
-        self.items.insert(pos, (score, idx));
-        self.items.remove(0);
-    }
-
-    fn into_sorted(mut self) -> Vec<(f32, usize)> {
-        self.items.sort_unstable_by(|a, b| b.0.total_cmp(&a.0));
-        self.items
-    }
-}
-
-/// Dot product. With both sides L2-normalized this is the cosine similarity.
-///
-/// Eight independent accumulators break the dependency chain a naive fold
-/// creates, which lets LLVM emit packed FMAs. Measured on the bundled
-/// `scan-bench`: 35% faster than the naive fold, 47 ms for a 200k x 1024
-/// corpus against 71 ms.
-fn dot(a: &[f32], b: &[f32]) -> f32 {
-    debug_assert_eq!(a.len(), b.len());
-    let mut acc = [0.0f32; 8];
-    let blocks = a.len() / 8;
-    for i in 0..blocks {
-        let base = i * 8;
-        for (j, slot) in acc.iter_mut().enumerate() {
-            *slot += a[base + j] * b[base + j];
-        }
-    }
-    let mut sum: f32 = acc.iter().sum();
-    for i in blocks * 8..a.len() {
-        sum += a[i] * b[i];
-    }
-    sum
-}
-
-fn normalize(v: &mut [f32]) {
-    let norm = v.iter().map(|x| x * x).sum::<f32>().sqrt();
-    if norm > f32::EPSILON {
-        for x in v.iter_mut() {
-            *x /= norm;
-        }
     }
 }
 
 #[cfg(test)]
 mod tests {
     use findery_core::model::{ChunkKind, Lang};
+    use findery_core::traits::VectorPayload;
 
     use super::*;
 
@@ -433,32 +326,28 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn deleted_vectors_leave_the_index_and_free_their_slot() {
+    async fn a_warm_matrix_follows_every_write() {
         let (s, p) = store().await;
-        let r = record(&p, "a.rs", 0, vec![1.0, 0.0]);
-        s.upsert(&p, &[r.clone(), record(&p, "b.rs", 0, vec![0.0, 1.0])])
+        let gone = record(&p, "a.rs", 0, vec![1.0, 0.0]);
+        let kept = record(&p, "b.rs", 0, vec![0.0, 1.0]);
+        s.upsert(&p, &[gone.clone(), kept.clone()])
             .await
             .expect("upsert");
-        assert_eq!(s.count(&p).await.expect("count"), 2);
+        s.warm(&p, 2).await.expect("warm");
 
-        assert_eq!(
-            s.delete(&p, std::slice::from_ref(&r.id))
-                .await
-                .expect("delete"),
-            1
-        );
-        assert_eq!(s.count(&p).await.expect("count"), 1);
+        assert_eq!(s.delete(&p, &[gone.id]).await.expect("delete"), 1);
+        let added = record(&p, "c.rs", 0, vec![1.0, 0.0]);
+        s.upsert(&p, std::slice::from_ref(&added))
+            .await
+            .expect("upsert");
+
+        assert_eq!(s.count(&p).await.expect("count"), 2);
         let hits = s
             .search(&p, &[1.0, 0.0], 10, &SearchFilter::default())
             .await
             .expect("search");
-        assert!(hits.iter().all(|h| h.id != r.id));
-
-        // The freed slot is reused rather than growing the matrix.
-        s.upsert(&p, &[record(&p, "c.rs", 0, vec![1.0, 0.0])])
-            .await
-            .expect("upsert");
-        assert_eq!(s.count(&p).await.expect("count"), 2);
+        let found: Vec<ChunkId> = hits.into_iter().map(|hit| hit.id).collect();
+        assert_eq!(found, [added.id, kept.id]);
     }
 
     #[tokio::test]
@@ -497,10 +386,10 @@ mod tests {
         assert!(!err.to_string().contains("--full"), "{err}");
     }
 
-    /// The same refusal from a cold matrix: the width is checked as the rows
-    /// load, not only once they are warm.
+    /// The same refusal without a matrix in RAM: the width is read from the
+    /// table.
     #[tokio::test]
-    async fn a_cold_matrix_of_another_width_is_refused_as_it_loads() {
+    async fn a_cold_project_of_another_width_is_refused() {
         let cat = Bucket::open_in_memory().expect("bucket");
         let p = ProjectId::new("demo").expect("id");
         SqliteVectorStore::new(cat.clone())
@@ -525,6 +414,7 @@ mod tests {
         s.upsert(&p, &[record(&p, "a.rs", 0, vec![1.0, 0.0])])
             .await
             .expect("upsert");
+        s.warm(&p, 2).await.expect("warm");
         let err = s
             .upsert(&p, &[record(&p, "b.rs", 0, vec![1.0, 0.0, 0.0])])
             .await
@@ -539,31 +429,96 @@ mod tests {
         s.upsert(&p, &[record(&p, "a.rs", 0, vec![1.0, 0.0])])
             .await
             .expect("upsert");
+        s.warm(&p, 2).await.expect("warm");
         s.drop_project(&p).await.expect("drop");
+        assert!(!s.is_warm(&p));
         assert_eq!(s.count(&p).await.expect("count"), 0);
     }
 
-    #[test]
-    fn the_unrolled_kernel_agrees_with_the_naive_fold() {
-        let a: Vec<f32> = (0..1029).map(|i| (i as f32 * 0.37).sin()).collect();
-        let b: Vec<f32> = (0..1029).map(|i| (i as f32 * 0.11).cos()).collect();
-        let naive: f32 = a.iter().zip(&b).map(|(x, y)| x * y).sum();
-        assert!(
-            (dot(&a, &b) - naive).abs() < 1e-2,
-            "tail handling must not drop elements"
-        );
+    /// `count` close neighbours, the same at each run: one direction, and a
+    /// little of another that differs from row to row.
+    fn neighbours(count: u32) -> Vec<Vec<f32>> {
+        let coordinate = |row: u32, column: u32| {
+            let shared = (column as f32).sin();
+            let own = ((row * 7919 + column * row * 31) as f32).sin();
+            shared + 0.1 * own
+        };
+        (0..count)
+            .map(|row| (0..64).map(|column| coordinate(row, column)).collect())
+            .collect()
     }
 
-    #[test]
-    fn topk_keeps_the_best_scores_in_descending_order() {
-        let mut t = TopK::new(3);
-        for (i, s) in [0.1f32, 0.9, 0.5, 0.95, 0.2].iter().enumerate() {
-            t.offer(*s, i);
+    /// Quantization only names the shortlist: what is returned must be what a
+    /// scan of the exact vectors would return, scores included.
+    #[tokio::test]
+    async fn a_search_answers_like_an_exact_scan() {
+        let (s, p) = store().await;
+        let vectors = neighbours(500);
+        let records: Vec<VectorRecord> = (0..)
+            .zip(&vectors)
+            .map(|(n, vector)| record(&p, "a.rs", n, vector.clone()))
+            .collect();
+        s.upsert(&p, &records).await.expect("upsert");
+
+        for query in vectors.iter().step_by(50) {
+            let mut exact: Vec<f32> = vectors.iter().map(|v| cosine(query, v)).collect();
+            exact.sort_unstable_by(|a, b| b.total_cmp(a));
+
+            let hits = s
+                .search(&p, query, 10, &SearchFilter::default())
+                .await
+                .expect("search");
+            let scores: Vec<f32> = hits.iter().map(|hit| hit.score).collect();
+            assert_eq!(scores, exact[..10]);
         }
-        let out = t.into_sorted();
-        assert_eq!(out.len(), 3);
-        assert!((out[0].0 - 0.95).abs() < 1e-6);
-        assert!((out[1].0 - 0.9).abs() < 1e-6);
-        assert!((out[2].0 - 0.5).abs() < 1e-6);
+    }
+
+    /// The bug this locks: every leg of a search loaded the cold project. The
+    /// two searches wait for a load in progress, here one that finds nothing:
+    /// had either loaded again, it would have found the stored vector.
+    #[tokio::test]
+    async fn searches_waiting_for_a_load_do_not_load_again() {
+        let (s, p) = store().await;
+        s.upsert(&p, &[record(&p, "a.rs", 0, vec![1.0, 0.0])])
+            .await
+            .expect("upsert");
+
+        let filter = SearchFilter::default();
+        let turn = s.turn.lock().await;
+        let load_ends = async {
+            tokio::task::yield_now().await;
+            let loaded = Matrix::with_capacity(2, 0);
+            s.matrices.write().insert(p.clone(), loaded);
+            drop(turn);
+        };
+        let (first, second, ()) = tokio::join!(
+            s.search(&p, &[1.0, 0.0], 1, &filter),
+            s.search(&p, &[1.0, 0.0], 1, &filter),
+            load_ends,
+        );
+        assert!(first.expect("first leg").is_empty());
+        assert!(second.expect("second leg").is_empty());
+    }
+
+    /// The bug this locks: syncing a project nobody searches loaded it in RAM.
+    #[tokio::test]
+    async fn writing_to_a_cold_project_leaves_it_cold() {
+        let (s, p) = store().await;
+        s.ensure_project(&p, 2).await.expect("ensure");
+        let kept = record(&p, "a.rs", 0, vec![1.0, 0.0]);
+        let gone = record(&p, "b.rs", 0, vec![0.0, 1.0]);
+        s.upsert(&p, &[kept.clone(), gone.clone()])
+            .await
+            .expect("upsert");
+        s.delete(&p, &[gone.id]).await.expect("delete");
+        assert!(!s.is_warm(&p));
+
+        let hits = s
+            .search(&p, &[1.0, 0.0], 5, &SearchFilter::default())
+            .await
+            .expect("search");
+        assert!(s.is_warm(&p));
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].id, kept.id);
     }
 }

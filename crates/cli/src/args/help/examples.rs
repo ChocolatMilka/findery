@@ -82,6 +82,18 @@ const SEARCH: &[Example] = &[
     ),
 ];
 
+const DUPLICATES: &[Example] = &[
+    ex("The code written more than once", "findery duplicates"),
+    ex(
+        "Only the closest copies of one directory",
+        "findery duplicates --min 0.95 --path \"src/**\"",
+    ),
+    ex(
+        "The tests that repeat one another",
+        "findery duplicates --kind test",
+    ),
+];
+
 const INTENTS: &[Example] = &[
     ex(
         "The intents this project's searches can name",
@@ -238,6 +250,7 @@ pub(super) const EXAMPLES: &[(&str, &[Example])] = &[
     ("doctor", DOCTOR),
     ("health", HEALTH),
     ("search", SEARCH),
+    ("duplicates", DUPLICATES),
     ("intents", INTENTS),
     ("sync", SYNC),
     ("watch", WATCH),

@@ -15,6 +15,8 @@ use std::io::IsTerminal;
 
 use clap::builder::styling::{AnsiColor, Style as Ansi, Styles};
 
+use findery_core::support::path_map::forward_slashes;
+
 /// Emphasis: names, headings.
 pub(crate) const BOLD: Ansi = Ansi::new().bold();
 /// Secondary information: paths, hints, comments.
@@ -191,7 +193,7 @@ impl Columns {
 pub(crate) fn by_directory(paths: &[String]) -> Vec<(String, Vec<String>)> {
     let mut groups: Vec<(String, Vec<String>)> = Vec::new();
     for path in paths {
-        let path = path.replace('\\', "/");
+        let path = forward_slashes(path);
         let (dir, file) = match path.rsplit_once('/') {
             Some((dir, file)) => (format!("{dir}/"), file.to_string()),
             None => (String::new(), path.clone()),

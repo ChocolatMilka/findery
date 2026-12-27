@@ -119,12 +119,7 @@ pub(crate) async fn run(client: &Client, args: SearchArgs, json: bool) -> Result
 
 /// The request `args` describe, every name checked first.
 fn request(project: ProjectId, args: SearchArgs) -> Result<SearchRequest> {
-    let filter = SearchFilter {
-        paths: args.paths,
-        langs: parse_all(&args.langs, "language", Lang::parse, &vocab::langs())?,
-        kinds: parse_all(&args.kinds, "kind", ChunkKind::parse, &vocab::kinds())?,
-        symbol_contains: args.symbol,
-    };
+    let filter = filter(args.paths, &args.langs, &args.kinds, args.symbol)?;
     let task = match args.task.as_deref() {
         Some(raw) => Some(parse_task(raw)?),
         None => None,
@@ -142,6 +137,21 @@ fn request(project: ProjectId, args: SearchArgs) -> Result<SearchRequest> {
         raw_query: args.raw,
         like: args.like,
         scope: args.search_scope,
+    })
+}
+
+/// The filter the narrowing flags describe, every name checked.
+pub(super) fn filter(
+    paths: Vec<String>,
+    langs: &[String],
+    kinds: &[String],
+    symbol: Option<String>,
+) -> Result<SearchFilter> {
+    Ok(SearchFilter {
+        paths,
+        langs: parse_all(langs, "language", Lang::parse, &vocab::langs())?,
+        kinds: parse_all(kinds, "kind", ChunkKind::parse, &vocab::kinds())?,
+        symbol_contains: symbol,
     })
 }
 

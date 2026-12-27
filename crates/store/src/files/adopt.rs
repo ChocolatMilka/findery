@@ -111,7 +111,7 @@ pub fn adopt_legacy(family: &FamilyPath, busy: Duration) -> Result<AdoptOutcome>
         Ok(conn) => conn,
         Err(e) => return kept(None, format!("it cannot be opened for writing: {e}")),
     };
-    let raw = match read_recipe(&conn) {
+    let raw = match read_recipe(&conn).map_err(Error::from) {
         Ok(Some(raw)) => raw,
         Ok(None) => return Ok(AdoptOutcome::Unclaimed { path: legacy }),
         Err(e) => return kept(None, format!("its recipe cannot be read: {e}")),

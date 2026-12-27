@@ -1738,3 +1738,34 @@ async fn a_sync_that_waits_answers_its_report_when_it_ends_in_time() {
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(body["report"]["files_added"], 2, "{body}");
 }
+
+#[tokio::test]
+async fn duplicates_are_found_over_http_and_a_bad_request_is_refused() {
+    let h = harness().await;
+    let copied = std::fs::read_to_string(h.file("src/net.rs")).expect("read");
+    std::fs::write(h.file("src/copy.rs"), copied).expect("write");
+    let id = h.register().await;
+    let (status, _) = h
+        .call(
+            "POST",
+            &format!("/v1/projects/{id}/sync"),
+            Some(json!({ "wait": true })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK);
+
+    let uri = format!("/v1/projects/{id}/duplicates");
+    let anything = json!({ "min_similarity": -1.0, "min_lines": 1 });
+    let (status, answer) = h.call("POST", &uri, Some(anything)).await;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    let copies = answer["groups"][0]["copies"].as_array().expect("copies");
+    assert_eq!(copies.len(), 2, "{answer}");
+
+    let (status, _) = h
+        .call("POST", &uri, Some(json!({ "min_overlap": 7 })))
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let unknown = "/v1/projects/nobody/duplicates";
+    let (status, _) = h.call("POST", unknown, Some(json!({}))).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+}

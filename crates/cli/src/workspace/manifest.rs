@@ -10,6 +10,7 @@ use std::path::{Path, PathBuf};
 use findery_core::Result;
 use findery_core::manifest::{BucketRef, MANIFEST_DIR, MANIFEST_FILE, ProjectConfig};
 use findery_core::model::Project;
+use findery_core::support::path_map::{self, forward_slashes};
 
 use findery_client::resolve::read_manifest;
 
@@ -44,27 +45,16 @@ pub(crate) fn from_registration(
     project: &Project,
     bucket_path: &str,
 ) -> ProjectConfig {
-    let relative = relative_to(root, bucket_path);
+    let relative = path_map::relative_to(&root.to_string_lossy(), bucket_path);
     ProjectConfig {
         project: project.id.to_string(),
         bucket: BucketRef {
             name: Some(project.bucket.clone()),
             path: relative
-                .or_else(|| (!bucket_path.is_empty()).then(|| bucket_path.replace('\\', "/"))),
+                .or_else(|| (!bucket_path.is_empty()).then(|| forward_slashes(bucket_path))),
         },
         ..ProjectConfig::default()
     }
-}
-
-/// `path` expressed relative to `root`, when it is inside it.
-fn relative_to(root: &Path, path: &str) -> Option<String> {
-    if path.is_empty() {
-        return None;
-    }
-    let root = root.display().to_string().replace('\\', "/");
-    let path = path.replace('\\', "/");
-    let prefix = format!("{}/", root.trim_end_matches('/'));
-    path.strip_prefix(&prefix).map(str::to_string)
 }
 
 /// Keeps the bucket out of git without hiding the manifest: `.findery/` holds

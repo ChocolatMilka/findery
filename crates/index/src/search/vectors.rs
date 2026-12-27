@@ -16,7 +16,7 @@ use crate::storage::families::BucketHandle;
 
 /// The member a vector leg reads, once it is known to hold this model's
 /// vectors of the project.
-pub(super) async fn vector_member(lease: &Lease) -> Result<Arc<BucketHandle>> {
+pub(crate) async fn vector_member(lease: &Lease) -> Result<Arc<BucketHandle>> {
     let id = &lease.project.id;
     let unavailable = || Error::vectors_unavailable(id, lease.alias.as_str());
     let member = lease.member.clone().ok_or_else(unavailable)?;

@@ -44,6 +44,7 @@ pub(super) async fn run(shared: &Shared<'_>, leg: &LegRun<'_>) -> Result<Vec<Sea
     let vector_hits = match leg.vector {
         Some(query) => {
             let store = &shared.source.store;
+            // One more, since the excluded example is its own best match.
             let wanted = leg.candidates + usize::from(leg.exclude.is_some());
             store
                 .search(&shared.project.id, query, wanted, &leg.filter)

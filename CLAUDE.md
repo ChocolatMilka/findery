@@ -106,7 +106,7 @@ cargo +1.99.0 clippy --workspace --all-targets -- -D warnings
 
 ```bash
 make check                  # fmt-check + clippy -D warnings + test + layers + sizes + imports
-make test                   # 886 tests
+make test                   # 924 tests
 make bench                  # measures the vector scan (release)
 make install                # findery + finderyd + MCP bridge into ~/.cargo/bin
 make models-install         # a native model runtime: llama.cpp + llama-swap on :8090 (runtime/)
@@ -119,6 +119,7 @@ make up-gpu / up-qdrant / logs / health / down
 cd <a project> && findery init && findery sync   # register, then index — init writes .findery/config.toml
 findery search "where backoff is handled"   # project read from the manifest, walking up
 findery search --scope api "…"              # a named restriction the manifest declares
+findery duplicates              # the code written more than once, from the stored vectors
 findery health                  # whether the index answers, and what it serves
 findery doctor                  # what is missing, and the command that fixes it
 findery bucket ls               # the indexes this server serves, one line per model file

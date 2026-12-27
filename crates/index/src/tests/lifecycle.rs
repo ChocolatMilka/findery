@@ -1,6 +1,8 @@
 //! `detach`, `rm` and `bucket rm`: what they wait for, what they release,
 //! what they delete, and what the next boot finishes for them.
 
+use tokio::sync::Notify;
+
 use findery_core::api::{JobState, SyncRequest, SyncResponse};
 
 use findery_store::files::registry::{DetachedEntry, Registry};
@@ -35,7 +37,16 @@ async fn job_state(idx: &Indexer, job: &str) -> (JobState, Option<String>) {
 async fn detaching_during_a_sync_cancels_the_job_and_releases_the_file() {
     let (data, proj) = (tempfile::tempdir().expect("data"), a_large_project(250));
     let cfg = config(data.path(), "");
-    let idx = boot_with(&cfg, slow_builder(Duration::from_millis(300))).await;
+    let embedding = Arc::new(Notify::new());
+    let started = embedding.clone();
+    let slow = wrapped_builder(Arc::new(move |_| {
+        started.notify_one();
+        Box::pin(async {
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            Ok(())
+        })
+    }));
+    let idx = boot_with(&cfg, slow).await;
     let id = register(&idx, proj.path(), "big").await;
 
     let SyncResponse::Accepted { job } = idx
@@ -45,8 +56,9 @@ async fn detaching_during_a_sync_cancels_the_job_and_releases_the_file() {
     else {
         panic!("a sync without `wait` is a job");
     };
-    // Into the first flush, which is where the time goes.
-    tokio::time::sleep(Duration::from_millis(150)).await;
+    // Signalled rather than timed: on a busy machine, a fixed wait can end
+    // before the first flush has begun, with nothing written to keep.
+    embedding.notified().await;
     let detached = idx.detach(&id).await.expect("detached");
 
     assert_eq!(

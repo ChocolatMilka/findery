@@ -14,9 +14,10 @@ use serde_json::{Map, Value, json};
 
 use findery_core::intent::IntentLibrary;
 use findery_core::model::{Lang, LangShare};
+use findery_core::support::text::join_and;
 
 use crate::Session;
-use crate::render::{join_and, lang_name, projects::mix};
+use crate::render::projects::mix;
 use playbooks::{PLAYBOOKS, Playbook};
 
 /// Constructs a checklist line takes from each intent it draws on, so every
@@ -219,7 +220,7 @@ fn language_line(playbook: &Playbook, lang: Lang) -> Option<String> {
     if constructs.is_empty() && caveat.is_none() {
         return None;
     }
-    let mut line = format!("- {}:", lang_name(lang));
+    let mut line = format!("- {}:", lang.display_name());
     if !constructs.is_empty() {
         line.push_str(&format!(" look at {}.", join_and(&constructs)));
     }

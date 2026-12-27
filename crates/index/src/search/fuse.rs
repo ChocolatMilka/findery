@@ -28,23 +28,15 @@ pub(super) fn fuse(
     rrf_k: f32,
     mode: SearchMode,
 ) -> Vec<Fused> {
-    let mut acc: HashMap<String, Fused> = HashMap::new();
-    for (rank, hit) in vector.iter().enumerate() {
-        let entry = entry(&mut acc, hit);
-        entry.vector_score = Some(hit.score);
-        entry.score += 1.0 / (rrf_k + rank as f32 + 1.0);
-    }
-    for (rank, hit) in keyword.iter().enumerate() {
-        let entry = entry(&mut acc, hit);
-        entry.keyword_score = Some(hit.score);
-        entry.score += 1.0 / (rrf_k + rank as f32 + 1.0);
-    }
+    let mut fused = HashMap::new();
+    add_list(&mut fused, vector, rrf_k, |hit| &mut hit.vector_score);
+    add_list(&mut fused, keyword, rrf_k, |hit| &mut hit.keyword_score);
 
-    let mut out: Vec<Fused> = acc.into_values().collect();
-    for fused in &mut out {
+    let mut out: Vec<Fused> = fused.into_values().collect();
+    for hit in &mut out {
         match mode {
-            SearchMode::Vector => fused.score = fused.vector_score.unwrap_or(0.0),
-            SearchMode::Keyword => fused.score = fused.keyword_score.unwrap_or(0.0),
+            SearchMode::Vector => hit.score = hit.vector_score.unwrap_or(0.0),
+            SearchMode::Keyword => hit.score = hit.keyword_score.unwrap_or(0.0),
             SearchMode::Hybrid => {}
         }
     }
@@ -58,13 +50,23 @@ pub(super) fn fuse(
     out
 }
 
-fn entry<'a>(acc: &'a mut HashMap<String, Fused>, hit: &ScoredChunk) -> &'a mut Fused {
-    acc.entry(hit.id.to_string()).or_insert_with(|| Fused {
-        id: hit.id.clone(),
-        score: 0.0,
-        vector_score: None,
-        keyword_score: None,
-    })
+/// Adds one ranked list to the fusion, its own scores kept in `own_score`.
+fn add_list(
+    fused: &mut HashMap<ChunkId, Fused>,
+    list: &[ScoredChunk],
+    rrf_k: f32,
+    own_score: fn(&mut Fused) -> &mut Option<f32>,
+) {
+    for (rank, scored) in list.iter().enumerate() {
+        let hit = fused.entry(scored.id.clone()).or_insert_with(|| Fused {
+            id: scored.id.clone(),
+            score: 0.0,
+            vector_score: None,
+            keyword_score: None,
+        });
+        hit.score += 1.0 / (rrf_k + rank as f32 + 1.0);
+        *own_score(hit) = Some(scored.score);
+    }
 }
 
 /// The payload a filter is evaluated against, rebuilt from a stored chunk.

@@ -175,13 +175,17 @@ impl VectorStore for QdrantStore {
         .await?;
         // Exact-match predicates are only cheap with an index behind them.
         for field in ["lang", "kind"] {
-            let _ = self
+            let indexed = self
                 .call(
                     reqwest::Method::PUT,
                     &format!("collections/{name}/index?wait=true"),
                     Some(json!({ "field_name": field, "field_schema": "keyword" })),
                 )
                 .await;
+            // Filters still work without it, only slower: said, not fatal.
+            if let Err(e) = indexed {
+                tracing::warn!(collection = %name, field, error = %e, "no index on this field");
+            }
         }
         tracing::info!(collection = %name, dim, "qdrant collection ready");
         Ok(())

@@ -90,6 +90,16 @@ pub fn within_budget(chunk: RawChunk, cfg: &ChunkConfig) -> Vec<RawChunk> {
     )
 }
 
+/// [`within_budget`], for an item cut out of its file: kept whole, it loses the
+/// blank lines behind it.
+pub fn item_within_budget(item: RawChunk, cfg: &ChunkConfig) -> Vec<RawChunk> {
+    if item.text.len() > cfg.max_chars {
+        return within_budget(item, cfg);
+    }
+    let text = item.text.trim_end().to_string();
+    vec![RawChunk { text, ..item }]
+}
+
 /// The lines of `text`, each one longer than `max_chars` cut into pieces.
 fn units(text: &str, start_line: u32, max_chars: usize) -> Vec<Unit<'_>> {
     let mut out = Vec::new();

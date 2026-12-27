@@ -12,3 +12,4 @@ name = "findery-bench"
 path = "src/main.rs"
 
 [dependencies]
+findery-store = { workspace = true }

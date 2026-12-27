@@ -86,6 +86,7 @@ down daemon.
 | `GET`            | `/v1/intents`                       | the intent library                               |
 | `GET`            | `/v1/projects/{id}/files`           | the manifest a pushing client diffs against      |
 | `GET`            | `/v1/projects/{id}/chunks`          | the lines a locator or a chunk id names          |
+| `POST`           | `/v1/projects/{id}/duplicates`      | the code a project holds more than once          |
 | `POST`           | `/v1/projects/{id}/documents/batch` | documents a client walked and read itself        |
 | `POST`           | `/v1/projects/{id}/prune`           | deletes pushed files outside the `keep` list     |
 | `GET`            | `/v1/jobs`, `/v1/jobs/{id}`         | jobs, with `progress` while running              |
@@ -111,7 +112,7 @@ Readiness: probes the embeddings runtimes already connected.
 ```jsonc
 { "ok": true, "model": "qwen3.7-text-embedding", "dim": 1024,
   "store_backend": "sqlite", "projects": 3, "embedder_ok": true,
-  "version": "0.5.0",
+  "version": "0.6.0",
   "notices": ["bucket `axle`: …/.findery/bucket.db is now …/.findery/bucket.text-embedding-qwen3-embedding-0-6b-47m32eui.db (`…:1024`)"],
   "models": [
     { "alias": "embedder", "model": "qwen3.7-text-embedding", "dim": 1024,
@@ -682,6 +683,44 @@ when the bucket lists it.
 | a path with a `..` segment | `400 invalid` |
 | a line past the end of the file | `400 invalid`, naming its length |
 | a file no chunk of the project covers, an unknown chunk id | `404 not_found` |
+
+### `POST /v1/projects/{id}/duplicates`
+
+The code a project holds more than once, grouped, the most alike first. No
+model call: the stored vectors and the words are compared
+([how](../index/README.md)).
+
+**Request** — every field is optional, `{}` included:
+
+```json
+{ "filter": { "paths": ["crates/**"], "langs": ["rust"] }, "scope": "api",
+  "min_similarity": 0.85, "min_overlap": 0.5, "min_lines": 5, "limit": 20 }
+```
+
+A threshold left out is the daemon's (`search.duplicate_*`). `limit` is capped
+by `search.max_k`.
+
+**Response**
+
+```json
+{ "project": "axle", "total": 128, "compared": 1555, "warnings": [],
+  "groups": [ { "similarity": 0.91, "overlap": 0.97,
+    "copies": [ { "path": "src/a.rs", "start_line": 200, "end_line": 216,
+                  "lang": "rust", "kind": "function", "symbol": "display_name" }, … ] } ] }
+```
+
+`similarity` and `overlap` are those of the two closest copies of the group;
+`total` counts the groups beyond the limit too.
+
+**Errors**
+
+| Case | Answer |
+|---|---|
+| a threshold out of range | a 400 naming it |
+| more than `search.max_duplicate_chunks` chunks to compare | a 400 asking for a narrower path |
+| an unknown `scope` | a 400 that lists the ones that exist |
+| no vectors under the project's model | `409 vectors_unavailable` |
+| a misspelled key | a 422 |
 
 ### `POST /v1/projects/{id}/documents/batch`
 

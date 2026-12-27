@@ -71,15 +71,13 @@ pub(crate) fn cwd() -> Result<String> {
     Ok(path_map::normalize(&dir.to_string_lossy()))
 }
 
-/// Absolute, normalized path with Windows verbatim prefixes stripped.
-///
-/// `canonicalize` returns `\\?\C:\…` on Windows, which is correct but useless in
-/// a message and breaks prefix matching against a user-typed path.
+/// `path` made absolute, in the spelling a person would type.
 pub(crate) fn absolute(path: &str) -> Result<String> {
     let resolved = std::fs::canonicalize(path)
         .map_err(|e| Error::Invalid(format!("cannot resolve `{path}`: {e}")))?;
-    let text = path_map::normalize(&resolved.to_string_lossy());
-    Ok(text.strip_prefix("//?/").unwrap_or(&text).to_string())
+    Ok(path_map::without_verbatim_prefix(
+        &resolved.to_string_lossy(),
+    ))
 }
 
 pub(crate) fn parse_mode(raw: &str) -> Option<SearchMode> {

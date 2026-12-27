@@ -12,6 +12,7 @@ use findery_core::api::RegisterProject;
 use findery_core::ids::{ModelAlias, ProjectId};
 use findery_core::manifest::BucketRef;
 use findery_core::model::Project;
+use findery_core::support::path_map::forward_slashes;
 
 use findery_client::Client;
 
@@ -151,7 +152,7 @@ fn registered(project: &Project, manifest: &str, paint: Paint) -> String {
         paint.dim(&project.host_root),
         field("bucket", &project.bucket),
         field("model", &model),
-        field("manifest", &manifest.replace('\\', "/")),
+        field("manifest", &forward_slashes(manifest)),
     )
 }
 

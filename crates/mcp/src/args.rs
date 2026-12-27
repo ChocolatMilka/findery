@@ -81,6 +81,17 @@ impl<'a> Args<'a> {
         }
     }
 
+    /// Any number.
+    pub fn number(&self, key: &str) -> Result<Option<f64>> {
+        match self.get(key) {
+            None => Ok(None),
+            Some(value) => value
+                .as_f64()
+                .map(Some)
+                .ok_or_else(|| self.wrong_type(key, "a number", value)),
+        }
+    }
+
     /// A list of strings; a lone string is read as a list of one.
     pub fn texts(&self, key: &str) -> Result<Vec<String>> {
         let items = match self.get(key) {

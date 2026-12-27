@@ -59,8 +59,8 @@ elsewhere is someone else's host: failing to reach it is reported, never replace
 by a local index answering from nothing.
 
 **Why a process at all?** Searching means comparing a query against every chunk,
-from a matrix of normalized vectors held contiguously in RAM. For a large
-codebase that is a few hundred megabytes; a fresh process would spend one to
+from a matrix of quantized vectors held contiguously in RAM. For a large
+codebase that is tens to hundreds of megabytes; a fresh process would spend one to
 three seconds rebuilding it from SQLite before it could compare anything.
 
 One long-lived process builds it once and answers in milliseconds. That is the
@@ -375,6 +375,7 @@ findery projects                   # all of them, current one marked *
 | `findery init [PATH]` | registers a directory. `--id` to name it, `--ext rs,md,js,py` to choose extensions, `--bucket <name>` to choose its index, `--model <alias>` to pin its model, `--sync` to index it immediately |
 | `findery sync` | incremental. `--full` ignores the metadata and hash gates (never the vector cache). `--path src/a.rs` targets files. `--background` returns a job id instead of waiting |
 | `findery search "…"` | hybrid search of the current project. `--intent <name>` picks a task (`usage`, `review`, `doc-sync`…), `--like <path:12-48>` finds look-alikes, `--raw` sends the query verbatim — §3 |
+| `findery duplicates` | the code written more than once, grouped, without calling the model — §3 |
 | `findery intents` | the intents a search can name in this project, workflows with the searches they run |
 | `findery jobs [id]` | what each background job is doing, and where a running one has got to |
 | `findery bucket ls` / `create <name>` / `rm <name>` | the independent indexes this daemon serves, one line per model file. `rm` needs `--force` while one holds projects; `rm <name> --model <alias>` deletes one model's file |
@@ -659,6 +660,27 @@ findery search --like crates/net/src/retry.rs:12-48 --intent review "retry"
 nothing is embedded, and the chunk itself is left out. Alone it runs `similar`
 (no query needed); with a workflow intent it feeds that intent's `similar` leg.
 
+### Copies — `findery duplicates`
+
+```bash
+findery duplicates                          # the whole project, 20 groups
+findery duplicates --path "crates/store/**" # one directory
+findery duplicates --min 0.95 --words 0.8   # only near-identical code
+findery duplicates --kind test              # tests that repeat one another
+```
+
+```text
+1. 2 copies  0.91 alike, 97 % of words shared
+   crates/core/src/intent/template.rs:L200-L216  function display_name
+   crates/mcp/src/render/mod.rs:L62-L78          function lang_name
+```
+
+Every chunk is compared with every other, by its stored vector and its words;
+nothing is embedded. Alike is not redundant: two types that implement the same
+trait look alike and are both needed. Read the copies before merging them.
+
+`--min-lines`, `--lang` and `--scope` narrow further, `-k` shows more groups.
+
 ### Mode
 
 ```bash
@@ -717,6 +739,15 @@ worth re-tuning when the model changes:
 | `drift_below` | 0.5 |
 | `pair_matches` | 2 |
 | `duplicate_min` / `duplicate_max` | 0.85 / 0.98 |
+
+`findery duplicates` starts from `duplicate_min` and adds its own:
+
+| Key | Default | |
+|-----|---------|---|
+| `duplicate_min_overlap` | 0.5 | share of words two copies have in common |
+| `duplicate_min_lines` | 5 | shorter chunks are skipped |
+| `duplicate_groups` | 20 | groups answered |
+| `max_duplicate_chunks` | 50000 | above it, the request must be narrowed |
 
 What a read may hand back is bounded in the same section:
 

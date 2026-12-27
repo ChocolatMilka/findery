@@ -225,7 +225,7 @@ impl OpenAiCompatEmbedder {
                     let retryable = status.as_u16() == 429 || status.is_server_error();
                     (
                         retryable,
-                        format!("HTTP {status}: {}", first_chars(&detail, 400)),
+                        format!("HTTP {status}: {}", truncate_chars(&detail, 400)),
                     )
                 }
                 Err(e) => (
@@ -373,7 +373,7 @@ fn parse_vectors(body: &str) -> Result<Vec<Vec<f32>>> {
     }
     Err(Error::upstream(
         SERVICE,
-        format!("unrecognized response: {}", first_chars(body, 300)),
+        format!("unrecognized response: {}", truncate_chars(body, 300)),
     ))
 }
 
@@ -398,10 +398,6 @@ fn truncate_chars(s: &str, max: usize) -> &str {
         end -= 1;
     }
     &s[..end]
-}
-
-fn first_chars(s: &str, max: usize) -> &str {
-    truncate_chars(s, max)
 }
 
 #[cfg(test)]

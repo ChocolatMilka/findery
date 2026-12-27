@@ -48,8 +48,8 @@ entirely.
 A fair question — the CLI could open the SQLite bucket directly and skip it.
 
 It exists for **one** reason that matters: the warm matrix. Searching means
-comparing your query against every chunk, from a matrix of normalized vectors
-held contiguously in RAM. For a 500k-line codebase that is a few hundred
+comparing your query against every chunk, from a matrix of quantized vectors
+held contiguously in RAM. For a 500k-line codebase that is about fifty
 megabytes.
 
 A daemon builds it once and answers in ~15 ms; a process starting fresh on every
@@ -62,7 +62,7 @@ easy to conflate.
 | | Lives in | Holds | Survives a restart |
 |---|---|---|---|
 | **Vector cache** | the `embeddings` table on disk | vectors keyed by `(recipe, content_hash)` — what makes a re-sync free | yes |
-| **Warm matrix** | the daemon's RAM | the same vectors, contiguous and normalized, for scanning | no, rebuilt at boot |
+| **Warm matrix** | the daemon's RAM | the same vectors at one byte per dimension, for scanning | no, rebuilt on demand |
 
 The cache means you never re-embed. The daemon means you never wait. The cache
 would still be there with no daemon at all; you would just pay seconds per query.
@@ -114,7 +114,7 @@ for `crates/server` and `crates/mcp`.
 **Windows without a Rust toolchain**: every release publishes an installer.
 
 ```powershell
-msiexec /i findery-0.5.0-x64.msi      # the .msi from the latest release
+msiexec /i findery-0.6.0-x64.msi      # the .msi from the latest release
 findery --version                     # on PATH, from a new terminal
 ```
 
@@ -458,8 +458,8 @@ are for CPU; a GPU is five to ten times faster.
 | Codebase             | Files  | Chunks  | First index (CPU) | Disk    | Vector scan |
 |----------------------|--------|---------|-------------------|---------|-------------|
 | Small (~10k lines)   | ~70    | ~1,000  | 15-30 s           | ~11 MB  | < 1 ms      |
-| Medium (~100k lines) | ~500   | ~10,000 | 2-5 min           | ~110 MB | ~2.5 ms     |
-| Large (~500k lines)  | ~3,000 | ~50,000 | 10-25 min         | ~535 MB | ~12 ms      |
+| Medium (~100k lines) | ~500   | ~10,000 | 2-5 min           | ~110 MB | ~1 ms       |
+| Large (~500k lines)  | ~3,000 | ~50,000 | 10-25 min         | ~535 MB | ~5 ms       |
 
 A search adds the query's own embedding to the scan: 15 to 60 ms end to end.
 

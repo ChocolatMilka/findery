@@ -140,6 +140,11 @@ pub(crate) enum Command {
         #[command(flatten)]
         scope: Scope,
     },
+    /// Find the code written more than once, without calling the model
+    ///
+    /// Two chunks are copies when they are close in meaning and share their
+    /// words. Tests, module headers and prose are left out.
+    Duplicates(Box<crate::commands::duplicates::DuplicatesArgs>),
     /// Bring the index up to date with the files
     Sync {
         #[command(flatten)]

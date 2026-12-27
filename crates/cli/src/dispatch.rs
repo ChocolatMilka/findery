@@ -56,6 +56,7 @@ pub(crate) async fn dispatch(cli: Cli, endpoint: &Endpoint) -> Result<()> {
             commands::init::run(&client, options, json).await
         }
         Command::Search(args) => commands::search::run(&client, *args, json).await,
+        Command::Duplicates(args) => commands::duplicates::run(&client, *args, json).await,
         Command::Intents { scope } => commands::search::intents(&client, &scope, json).await,
         Command::Sync {
             scope,

@@ -11,10 +11,10 @@
   <img alt="MCP for Claude Code" src="https://img.shields.io/badge/MCP-Claude%20Code-5B4BE1?style=for-the-badge&labelColor=1b1b2b">
 </p>
 <p align="center">
-  <img alt="Version 0.5.0" src="https://img.shields.io/badge/version-0.5.0-2E7D32?style=flat-square&labelColor=1b1b2b">
-  <img alt="Rust 1.88+" src="https://img.shields.io/badge/rust-1.88%2B-FF7A45?style=flat-square&labelColor=1b1b2b">
+  <img alt="Version 0.6.0" src="https://img.shields.io/badge/version-0.6.0-2E7D32?style=flat-square&labelColor=1b1b2b">
+  <img alt="Rust 1.99+" src="https://img.shields.io/badge/rust-1.99%2B-FF7A45?style=flat-square&labelColor=1b1b2b">
   <img alt="Chunkers: 10 languages" src="https://img.shields.io/badge/chunkers-10%20languages-1D6FB8?style=flat-square&labelColor=1b1b2b">
-  <img alt="Tests: 886" src="https://img.shields.io/badge/tests-886-9C27B0?style=flat-square&labelColor=1b1b2b">
+  <img alt="Tests: 924" src="https://img.shields.io/badge/tests-924-9C27B0?style=flat-square&labelColor=1b1b2b">
 </p>
 <p align="center">
   <img alt="Search: hybrid vector + BM25" src="https://img.shields.io/badge/search-vector%20%2B%20BM25-5B4BE1?style=flat-square&labelColor=1b1b2b">
@@ -39,8 +39,8 @@
 > **findery** *(n.)* — a place where finding gets done. The model is warm, the index is yours, and a question
 > in plain words comes back as a line number.
 
-> **Status.** `0.5.x`: the engine, the CLI, the HTTP API and the MCP bridge run natively on Windows (an
-> `.msi` ships), on Linux, and in Docker. The suite is 886 tests under `clippy -D warnings`, with three
+> **Status.** `0.6.x`: the engine, the CLI, the HTTP API and the MCP bridge run natively on Windows (an
+> `.msi` ships), on Linux, and in Docker. The suite is 924 tests under `clippy -D warnings`, with three
 > watchdogs on the structure. Open work is in [`.claude/roadmap/`](.claude/roadmap/README.md), not hidden here.
 
 ## 📊 At a glance
@@ -55,7 +55,7 @@
 | **Store** | Embedded SQLite — exact in-RAM scan, **12 ms at 50k chunks**, no service to run — or Qdrant (HNSW) beyond ~150k chunks. Switching re-embeds nothing |
 | **Feeding it** | The daemon walks what it can see; a client walks what it cannot and pushes the contents. Same walk, same write path, so a container or another machine needs **nothing mounted** |
 | **Failure** | A file that cannot be read becomes a `warning` in the sync report, never a silent skip. A search whose vectors cannot be had answers from keywords and says so |
-| **Verification** | `make check`: `fmt`, `clippy -D warnings`, 886 tests, and three watchdogs — `check_layers.sh` (the layer law), `check_file_size.sh` (≤ 450 lines of code per file), `check_imports.sh` (imports grouped by layer). Performance claims are reproducible with `make bench` |
+| **Verification** | `make check`: `fmt`, `clippy -D warnings`, 924 tests, and three watchdogs — `check_layers.sh` (the layer law), `check_file_size.sh` (≤ 450 lines of code per file), `check_imports.sh` (imports grouped by layer). Performance claims are reproducible with `make bench` |
 | **Exit** | Your vectors export as JSONL / JSON / raw `float32`. The bucket is the durable truth, the vector store is reconstructible from it |
 
 ---
@@ -69,8 +69,9 @@
 - 📡 **Works with nothing mounted** — the daemon reads your files, or the CLI reads them and pushes the contents: a container, another machine, any disk, no bind mounts.
 - 🗄️ **A pluggable store** — SQLite until you outgrow it, Qdrant after; the numbers behind that threshold are measured and reproducible, including why an *embedded* ANN index was tried and ruled out.
 - 🧭 **Scopes, not second indexes** — a `[scopes]` table in the project manifest names a restriction (`findery search --scope api "…"`) that filters the same index before scoring.
+- 👯 **`findery duplicates`** — the code written more than once, across the whole project, from the vectors already stored: no model call.
 - 🩺 **`findery doctor`** — names what is missing and the command that fixes it, model by model, including a daemon older than the CLI.
-- 🤖 **Five MCP tools and seven prompts** — `search` and `read` become the agent's first reflex for locating code, in place of `glob` + `grep` + three `Read`; the project is found from the working directory, and `/mcp__findery__review` hands the agent a playbook with a checklist for the project's own languages.
+- 🤖 **Six MCP tools and seven prompts** — `search` and `read` become the agent's first reflex for locating code, in place of `glob` + `grep` + three `Read`; the project is found from the working directory, and `/mcp__findery__review` hands the agent a playbook with a checklist for the project's own languages.
 - 🧱 **A layer law, checked by a script** — dependencies go down, data comes back up through `Result`, and the three swappable seams (`Embedder`, `VectorStore`, `Chunker`) are the only places an implementation changes.
 
 > **New here?** [`docs/getting-started.md`](docs/getting-started.md) walks the
@@ -101,7 +102,7 @@ script — same names, same commands:
 binaries in `Program Files`, `findery` on your `PATH`:
 
 ```powershell
-msiexec /i findery-0.5.0-x64.msi     # from the latest release
+msiexec /i findery-0.6.0-x64.msi     # from the latest release
 findery --version
 ```
 
@@ -213,8 +214,8 @@ That is the path the installer produces:
 Whichever you name, it must be the bridge from the same build as the server it
 talks to.
 
-Restart Claude Code, then `/mcp`: five tools appear — `search`, `read`,
-`projects`, `sync`, `note` — and seven prompts. `search` becomes the agent's
+Restart Claude Code, then `/mcp`: six tools appear — `search`, `read`,
+`duplicates`, `projects`, `sync`, `note` — and seven prompts. `search` becomes the agent's
 first reflex for locating code, in place of `glob` + `grep` + three `Read`.
 
 The bridge is launched by Claude Code rather than by your shell, so it takes its
@@ -234,6 +235,7 @@ findery watch                     # or let it resync on its own
 findery search -p axle "retry"    # target another project from anywhere
 findery search --intent usage "Indexer::sync"            # the call sites, not the definition
 findery search --scope api "where is the retry policy"   # a named restriction from the manifest
+findery duplicates                # the code written more than once
 findery model ls                  # the model profiles, and which one is the default
 findery bucket ls                 # the indexes it serves, one line per model file
 findery detach                    # off the server, index kept and unlocked; `init` attaches it again
@@ -418,9 +420,9 @@ until the end-to-end benchmark exists ([roadmap R8](.claude/roadmap/README.md)).
 | Same, GPU                            | 1 – 3 min                                 |
 | Re-sync, nothing changed             | < 1 s, **zero embeddings**                |
 | Re-sync after 10 modified files      | 2 – 10 s                                  |
-| Vector scan, 50k chunks at 1024 dims | 12 ms                                     |
+| Vector scan, 50k chunks at 1024 dims | 5 ms                                      |
 | Search, end to end (query embedded)  | 15 – 60 ms                                |
-| Daemon RAM, 50k chunks at 1024 dims  | ~250 MB (205 MB of it the vectors)        |
+| Daemon RAM, 50k chunks at 1024 dims  | ~75 MB (51 MB of it the vectors)          |
 | Disk, bucket + cache                 | ~535 MB (~10.7 kB per chunk at 1024 dims) |
 
 The break-even point is reached within a handful of sessions: a single
@@ -548,7 +550,7 @@ an **embedded** ANN index was measured and then ruled out — is in
 
 ```bash
 make check     # fmt-check + clippy -D warnings + test + the three watchdogs
-make test      # 886 tests
+make test      # 924 tests
 make bench     # vector scan measurement
 ```
 

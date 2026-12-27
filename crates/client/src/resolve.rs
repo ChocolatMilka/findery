@@ -54,18 +54,12 @@ pub fn read_manifest(path: &Path) -> Result<ProjectConfig> {
 
 /// The registered project whose root contains `dir`, the deepest one first.
 pub fn deepest_root(projects: &[Project], dir: &str) -> Option<ProjectId> {
-    let dir = clean(dir);
+    let dir = path_map::without_verbatim_prefix(dir);
     projects
         .iter()
         .filter(|p| path_map::is_within(&p.host_root, &dir))
         .max_by_key(|p| path_map::normalize(&p.host_root).len())
         .map(|p| p.id.clone())
-}
-
-/// `dir` with `/` separators and no Windows verbatim prefix (`//?/C:/…`).
-pub fn clean(dir: &str) -> String {
-    let text = path_map::normalize(dir);
-    text.strip_prefix("//?/").unwrap_or(&text).to_string()
 }
 
 impl Client {
@@ -87,7 +81,7 @@ impl Client {
         {
             return Ok(id);
         }
-        let shown = clean(&dir.to_string_lossy());
+        let shown = path_map::without_verbatim_prefix(&dir.to_string_lossy());
         let projects = self.list_projects().await?;
         deepest_root(&projects, &shown).ok_or_else(|| {
             Error::Invalid(format!(
