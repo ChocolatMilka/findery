@@ -7,22 +7,7 @@
 use findery_core::api::{Duplicate, HitRef, PairMatch, Pairing};
 use findery_core::ids::ChunkId;
 
-/// Cosine similarity; `0.0` for a zero vector or a width mismatch.
-pub(super) fn cosine(a: &[f32], b: &[f32]) -> f32 {
-    if a.len() != b.len() {
-        return 0.0;
-    }
-    let (mut dot, mut na, mut nb) = (0.0f32, 0.0f32, 0.0f32);
-    for (x, y) in a.iter().zip(b) {
-        dot += x * y;
-        na += x * x;
-        nb += y * y;
-    }
-    if na == 0.0 || nb == 0.0 {
-        return 0.0;
-    }
-    dot / (na.sqrt() * nb.sqrt())
-}
+use findery_store::vectors::kernel::cosine;
 
 /// How pairs and duplicates are judged — `search.*` in the configuration.
 #[derive(Clone, Copy, Debug)]
@@ -97,7 +82,7 @@ pub(super) fn duplicates(candidates: &[Candidate<'_>], limits: Thresholds) -> Ve
                 continue;
             }
             let similarity = cosine(a.vector, b.vector);
-            if similarity >= limits.duplicate_min && similarity <= limits.duplicate_max {
+            if (limits.duplicate_min..=limits.duplicate_max).contains(&similarity) {
                 out.push(Duplicate {
                     a: a.at,
                     b: b.at,
@@ -142,13 +127,6 @@ mod tests {
     fn at(degrees: f32) -> Vec<f32> {
         let r = degrees.to_radians();
         vec![r.cos(), r.sin()]
-    }
-
-    #[test]
-    fn cosine_survives_a_zero_vector_and_a_width_mismatch() {
-        assert!((cosine(&at(0.0), &at(60.0)) - 0.5).abs() < 1e-5);
-        assert_eq!(cosine(&[0.0, 0.0], &at(0.0)), 0.0);
-        assert_eq!(cosine(&[1.0], &at(0.0)), 0.0);
     }
 
     #[test]

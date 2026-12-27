@@ -1,6 +1,6 @@
 ---
 name: perf
-description: "Performance and resource specialist for findery. Measures first, NEVER assumes — an unquantified hunch is gossip. Covers search latency (vector scan, BM25, fusion), indexing throughput (batches, concurrency, cache gates), memory (f32 matrix, SQLite cache) and token cost on the MCP client side. Reproduces every figure with `make bench` or a written protocol, and re-measures out of the noise before any conclusion."
+description: "Performance and resource specialist for findery. Measures first, NEVER assumes — an unquantified hunch is gossip. Covers search latency (vector scan, BM25, fusion), indexing throughput (batches, concurrency, cache gates), memory (int8 matrix, SQLite cache) and token cost on the MCP client side. Reproduces every figure with `make bench` or a written protocol, and re-measures out of the noise before any conclusion."
 model: opus
 ---
 
@@ -183,11 +183,11 @@ runtime.
 
 Measured reference (`make bench`, release):
 
-| Chunks  | Dim  | RAM    | Delivered kernel |
-|---------|------|--------|------------------|
-| 10,000  | 1024 | 41 MB  | 2.4 ms           |
-| 50,000  | 1024 | 205 MB | 12.1 ms          |
-| 200,000 | 1024 | 819 MB | 50.1 ms          |
+|  Chunks | Dimensions | RAM, `int8` | Scan time, `int8` |
+|--------:|-----------:|------------:|------------------:|
+|  10,000 |       1024 |       10 MB |            1.0 ms |
+|  50,000 |       1024 |       51 MB |            5.0 ms |
+| 200,000 |       1024 |      205 MB |           21.2 ms |
 
 ### Budget 2 — Indexing throughput
 
@@ -203,14 +203,14 @@ Dominated by the model. Levers, in order of effectiveness:
 ### Budget 3 — Memory
 
 ```
-vector matrix = chunks × dim × 4 bytes
+vector matrix = chunks × dim × 1 byte
 bucket + cache ≈ chunks × (text + dim × 4)
 ```
 
 Levers:
 
 - lower `dim` (Matryoshka)
-- switch to Qdrant (+ int8 quantization)
+- switch to Qdrant (the matrix leaves the daemon)
 - raise `chunk.max_chars` (fewer chunks, wider excerpts)
 
 ### Budget 4 — Client-side tokens

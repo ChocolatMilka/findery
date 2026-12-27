@@ -70,24 +70,31 @@ impl Bucket {
 
 /// The `vectors` table: the live vectors of each project.
 impl Bucket {
-    /// Loads every live vector of a project, for a cold matrix rebuild.
-    pub async fn load_vectors(
+    /// Hands every live vector of a project to `visit`, one at a time, and
+    /// returns the state it built.
+    ///
+    /// INTENT: a fold rather than a `Vec` of rows. A large project is hundreds
+    /// of megabytes of `f32`, and the matrix built from them keeps a quarter.
+    pub async fn fold_vectors<T, F>(&self, project: &ProjectId, state: T, visit: F) -> Result<T>
+    where
+        T: Send + 'static,
+        F: FnMut(&mut T, VectorRecord) -> Result<()> + Send + 'static,
+    {
+        let project = project.to_string();
+        self.with_conn(move |c| fold_records(c, &project, state, visit))
+            .await
+    }
+
+    /// The stored vectors of `ids`. An id with no vector is absent from the
+    /// answer.
+    pub async fn vectors_of(
         &self,
         project: &ProjectId,
-    ) -> Result<Vec<(ChunkId, VectorPayload, Vec<f32>)>> {
-        const SELECT: &str = "SELECT chunk_id, vec, path, lang, kind, symbol
-             FROM vectors WHERE project_id = ?1";
-
+        ids: Vec<ChunkId>,
+    ) -> Result<Vec<(ChunkId, Vec<f32>)>> {
         let project = project.to_string();
-        self.with_conn(move |c| {
-            c.prepare(SELECT)?
-                .query_and_then([&project], |row| {
-                    let record = read_record(row)?;
-                    Ok((record.id, record.payload, record.vector))
-                })?
-                .collect()
-        })
-        .await
+        self.with_conn(move |c| read_vectors(c, &project, ids))
+            .await
     }
 
     /// Writes vectors for the SQLite backend.
@@ -112,6 +119,20 @@ impl Bucket {
         self.with_conn(move |c| {
             c.execute(DELETE, [&project])?;
             Ok(())
+        })
+        .await
+    }
+
+    /// Width of a project's stored vectors, `None` when it has none. They all
+    /// share it: the store refuses to mix two.
+    pub async fn vector_width(&self, project: &ProjectId) -> Result<Option<usize>> {
+        const SELECT: &str = "SELECT dim FROM vectors WHERE project_id = ?1 LIMIT 1";
+
+        let project = project.to_string();
+        self.with_conn(move |c| {
+            first(&mut c.prepare(SELECT)?, [&project], |row| {
+                Ok(row.get::<_, i64>("dim")? as usize)
+            })
         })
         .await
     }
@@ -155,6 +176,37 @@ fn write_cached(c: &Connection, recipe: &str, items: &[(ContentHash, Vec<f32>)])
     }
     tx.commit()?;
     Ok(())
+}
+
+fn fold_records<T>(
+    c: &Connection,
+    project: &str,
+    mut state: T,
+    mut visit: impl FnMut(&mut T, VectorRecord) -> Result<()>,
+) -> SqlResult<T> {
+    const SELECT: &str = "SELECT chunk_id, vec, path, lang, kind, symbol
+         FROM vectors WHERE project_id = ?1";
+
+    for record in c.prepare(SELECT)?.query_and_then([project], read_record)? {
+        visit(&mut state, record?)?;
+    }
+    Ok(state)
+}
+
+fn read_vectors(
+    c: &Connection,
+    project: &str,
+    ids: Vec<ChunkId>,
+) -> SqlResult<Vec<(ChunkId, Vec<f32>)>> {
+    let mut select =
+        c.prepare("SELECT vec FROM vectors WHERE project_id = ?1 AND chunk_id = ?2")?;
+    let mut found = Vec::with_capacity(ids.len());
+    for id in ids {
+        if let Some(vector) = first(&mut select, [project, id.as_str()], read_vector)? {
+            found.push((id, vector));
+        }
+    }
+    Ok(found)
 }
 
 fn write_records(c: &Connection, project: &str, records: &[VectorRecord]) -> SqlResult<()> {
@@ -290,10 +342,23 @@ mod tests {
         .await
         .expect("upsert");
 
-        let loaded = cat.load_vectors(&p).await.expect("load");
+        let loaded = cat
+            .fold_vectors(&p, Vec::new(), |all, record| {
+                all.push(record);
+                Ok(())
+            })
+            .await
+            .expect("load");
         assert_eq!(loaded.len(), 1);
-        assert_eq!(loaded[0].1.path, "b.rs");
-        assert_eq!(loaded[0].2, vec![0.0, 1.0]);
+        assert_eq!(loaded[0].payload.path, "b.rs");
+        assert_eq!(loaded[0].vector, vec![0.0, 1.0]);
+
+        let unknown = ChunkId::derive(&p, "gone.rs", 0);
+        let found = cat
+            .vectors_of(&p, vec![unknown, id.clone()])
+            .await
+            .expect("read");
+        assert_eq!(found, vec![(id.clone(), vec![0.0, 1.0])]);
 
         assert_eq!(cat.delete_vectors(&p, vec![id]).await.expect("delete"), 1);
         assert_eq!(cat.count_vectors(&p).await.expect("count"), 0);

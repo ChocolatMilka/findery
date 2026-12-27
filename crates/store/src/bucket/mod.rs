@@ -7,7 +7,7 @@
 //! INTENT: rusqlite is synchronous, so every public method hops onto
 //! `spawn_blocking` through [`Bucket::with_conn`]. A single mutex serializes
 //! access, which is the right trade for a single-writer daemon: queries are
-//! indexed lookups, and vector search never touches this connection at all.
+//! indexed lookups, and a vector search only reads its shortlist here.
 //!
 //! The connection sits in an `Option` so that [`Bucket::close`] can end it for
 //! every clone at once. Without that, the OS lock on the file lasted as long as

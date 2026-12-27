@@ -73,21 +73,14 @@ cache, once in the project's live set. At 1024 dims and 50k chunks, that's
 carries the payload (path, lang, kind, symbol) the cache doesn't have, and
 the cache is indexed by `(recipe, content_hash)`, not by chunk.
 
-*Lead*: `vectors` keeps only `chunk_id` + payload + `content_hash`, and the
-matrix fills in by joining on `embeddings` at warm-up. `SqliteVectorStore`
-already holds the `Bucket`, so no layer moves.
+*Lead*: `vectors` keeps only `chunk_id` + payload + `content_hash`, and both
+readers — the matrix at warm-up, the exact ranking of a shortlist — join on
+`embeddings`. `SqliteVectorStore` already holds the `Bucket`, so no layer moves.
 
 *To measure before*: the cost of the join on a cold start, against the
 205 MB saved.
 
 If warm-up goes from 200 ms to 2 s, the trade-off is bad.
-
-### R2 — Quantizing stored vectors (f16 / int8) on the `sqlite` side
-
-The matrix is in `f32`: 819 MB at 200k chunks × 1024 dims. f16 would cut it
-in half for near-zero recall cost on normalized vectors.
-
-*Blocker*: a before/after recall number is needed, not a hunch (CONV-035).
 
 ### R3 — Context expansion inside a search
 

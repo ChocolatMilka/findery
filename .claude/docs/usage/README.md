@@ -59,8 +59,8 @@ elsewhere is someone else's host: failing to reach it is reported, never replace
 by a local index answering from nothing.
 
 **Why a process at all?** Searching means comparing a query against every chunk,
-from a matrix of normalized vectors held contiguously in RAM. For a large
-codebase that is a few hundred megabytes; a fresh process would spend one to
+from a matrix of quantized vectors held contiguously in RAM. For a large
+codebase that is tens to hundreds of megabytes; a fresh process would spend one to
 three seconds rebuilding it from SQLite before it could compare anything.
 
 One long-lived process builds it once and answers in milliseconds. That is the
