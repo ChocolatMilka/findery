@@ -7,7 +7,9 @@
 
 use rusqlite::Connection;
 
-use findery_core::{Error, Result};
+use findery_core::Error;
+
+use super::sql::SqlResult;
 
 /// Schema version this binary writes. Bump it and append a migration.
 pub const SCHEMA_VERSION: i64 = 1;
@@ -95,38 +97,27 @@ CREATE VIRTUAL TABLE IF NOT EXISTS chunks_fts USING fts5 (
 "#;
 
 /// Opens the connection's pragmas and migrates it up to [`SCHEMA_VERSION`].
-pub fn migrate(conn: &Connection) -> Result<()> {
+pub(crate) fn migrate(conn: &Connection) -> SqlResult<()> {
     // WAL keeps readers from blocking the sync writer; NORMAL is the right
     // durability point for an index that can always be rebuilt from source.
-    conn.pragma_update(None, "journal_mode", "WAL")
-        .map_err(sql)?;
-    conn.pragma_update(None, "synchronous", "NORMAL")
-        .map_err(sql)?;
-    conn.pragma_update(None, "foreign_keys", "ON")
-        .map_err(sql)?;
-    conn.busy_timeout(std::time::Duration::from_secs(10))
-        .map_err(sql)?;
+    conn.pragma_update(None, "journal_mode", "WAL")?;
+    conn.pragma_update(None, "synchronous", "NORMAL")?;
+    conn.pragma_update(None, "foreign_keys", "ON")?;
+    conn.busy_timeout(std::time::Duration::from_secs(10))?;
 
-    let version: i64 = conn
-        .query_row("PRAGMA user_version", [], |r| r.get(0))
-        .map_err(sql)?;
+    let version: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
     if version > SCHEMA_VERSION {
         return Err(Error::Store(format!(
             "bucket schema is version {version}, this binary understands {SCHEMA_VERSION}; \
              upgrade findery or point FINDERY_DATA_DIR elsewhere"
-        )));
+        ))
+        .into());
     }
     if version < 1 {
-        conn.execute_batch(V1).map_err(sql)?;
+        conn.execute_batch(V1)?;
     }
-    conn.pragma_update(None, "user_version", SCHEMA_VERSION)
-        .map_err(sql)?;
+    conn.pragma_update(None, "user_version", SCHEMA_VERSION)?;
     Ok(())
-}
-
-/// Maps a rusqlite failure into the workspace error type.
-pub fn sql(e: rusqlite::Error) -> Error {
-    Error::Store(e.to_string())
 }
 
 #[cfg(test)]
@@ -149,7 +140,7 @@ mod tests {
         let conn = Connection::open_in_memory().expect("in-memory db");
         conn.pragma_update(None, "user_version", SCHEMA_VERSION + 1)
             .expect("bump");
-        let err = migrate(&conn).expect_err("must refuse");
+        let err = Error::from(migrate(&conn).expect_err("must refuse"));
         assert_eq!(err.code(), "store");
     }
 

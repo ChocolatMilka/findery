@@ -216,6 +216,16 @@ method hops onto `spawn_blocking` through `with_conn`. It's the right
 trade-off for a single-writer daemon: the queries are indexed lookups, and
 **vector search never touches this connection**.
 
+Rows named by a list of keys are read **one by one** on their primary key
+(`sql::first`), never by an `IN (...)` of every key. There is no round trip to
+save: 50 chunks take 0.4 ms instead of 0.1. And with an `IN`, the planner, which
+has no statistics, takes the project's index and reads every chunk of the
+project: 56 ms at 50k chunks.
+
+`chunks_fts` is only indexed by words. A changed file finds its full-text rows by
+matching the words of its path, then comparing the path itself
+(`delete_fts_rows`): 3 ms instead of 44 at 50k chunks.
+
 `Bucket::close()` ends the connection for **every clone at once**: it waits
 for a transaction in flight (same lock), takes the connection out, runs a
 checked `wal_checkpoint(TRUNCATE)` (an incomplete one is reported in the
@@ -377,7 +387,8 @@ doesn't move, and since vectors are cached, **the sync re-embeds nothing**.
 ## 4. Export — never locked in
 
 `export_project()` reads the **bucket** (chunks + cache), so it works
-identically regardless of which backend is live.
+identically regardless of which backend is live. Vectors are read 512 chunks at a
+time; the chunk texts are all in RAM.
 
 | Format   | Files                                          | For                                  |
 |----------|------------------------------------------------|--------------------------------------|

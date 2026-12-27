@@ -12,7 +12,7 @@
 
 use std::collections::HashMap;
 
-use rusqlite::params;
+use rusqlite::{Connection, Row, params};
 
 use findery_core::Result;
 use findery_core::ids::{ChunkId, ContentHash, ProjectId};
@@ -20,12 +20,10 @@ use findery_core::model::{ChunkKind, Lang};
 use findery_core::support::clock::now_unix;
 use findery_core::traits::{VectorPayload, VectorRecord};
 
+use super::sql::{SqlResult, count, first};
 use super::{Bucket, blob_to_vec, vec_to_blob};
-use crate::bucket::schema::sql;
 
-/// Hashes per `IN (...)` batch.
-const HASH_BATCH: usize = 400;
-
+/// The cache: vectors by recipe and content.
 impl Bucket {
     /// Looks up already-computed vectors for the given content hashes.
     pub async fn cached_vectors(
@@ -33,38 +31,9 @@ impl Bucket {
         recipe: &str,
         hashes: Vec<ContentHash>,
     ) -> Result<HashMap<String, Vec<f32>>> {
-        if hashes.is_empty() {
-            return Ok(HashMap::new());
-        }
         let recipe = recipe.to_string();
-        self.with_conn(move |c| {
-            let mut out = HashMap::with_capacity(hashes.len());
-            for batch in hashes.chunks(HASH_BATCH) {
-                let owned: Vec<String> = batch.iter().map(|h| h.to_string()).collect();
-                let holes = (0..owned.len())
-                    .map(|i| format!("?{}", i + 2))
-                    .collect::<Vec<_>>()
-                    .join(", ");
-                let query = format!(
-                    "SELECT content_hash, vec FROM embeddings
-                     WHERE recipe = ?1 AND content_hash IN ({holes})"
-                );
-                let mut stmt = c.prepare(&query).map_err(sql)?;
-                let mut binds: Vec<&dyn rusqlite::ToSql> = Vec::with_capacity(owned.len() + 1);
-                binds.push(&recipe);
-                for h in &owned {
-                    binds.push(h);
-                }
-                let mut rows = stmt.query(binds.as_slice()).map_err(sql)?;
-                while let Some(row) = rows.next().map_err(sql)? {
-                    let hash: String = row.get(0).map_err(sql)?;
-                    let blob: Vec<u8> = row.get(1).map_err(sql)?;
-                    out.insert(hash, blob_to_vec(&blob)?);
-                }
-            }
-            Ok(out)
-        })
-        .await
+        self.with_conn(move |c| read_cached(c, &recipe, &hashes))
+            .await
     }
 
     /// Stores freshly computed vectors under the current recipe.
@@ -73,36 +42,9 @@ impl Bucket {
         recipe: &str,
         items: Vec<(ContentHash, Vec<f32>)>,
     ) -> Result<()> {
-        if items.is_empty() {
-            return Ok(());
-        }
         let recipe = recipe.to_string();
-        let now = now_unix();
-        self.with_conn(move |c| {
-            let tx = c.unchecked_transaction().map_err(sql)?;
-            {
-                let mut stmt = tx
-                    .prepare(
-                        "INSERT INTO embeddings (recipe, content_hash, dim, vec, created_at)
-                         VALUES (?1, ?2, ?3, ?4, ?5)
-                         ON CONFLICT(recipe, content_hash) DO NOTHING",
-                    )
-                    .map_err(sql)?;
-                for (hash, vector) in &items {
-                    stmt.execute(params![
-                        recipe,
-                        hash.as_str(),
-                        vector.len() as i64,
-                        vec_to_blob(vector),
-                        now
-                    ])
-                    .map_err(sql)?;
-                }
-            }
-            tx.commit().map_err(sql)?;
-            Ok(())
-        })
-        .await
+        self.with_conn(move |c| write_cached(c, &recipe, &items))
+            .await
     }
 
     /// Drops cached vectors no live chunk refers to any more.
@@ -110,154 +52,65 @@ impl Bucket {
     /// Not run automatically: the cache is exactly what makes a moved file free
     /// to re-index, so collecting it eagerly would defeat its purpose.
     pub async fn gc_embeddings(&self) -> Result<u64> {
-        self.with_conn(move |c| {
-            let n = c
-                .execute(
-                    "DELETE FROM embeddings
-                     WHERE content_hash NOT IN (SELECT DISTINCT content_hash FROM chunks)",
-                    [],
-                )
-                .map_err(sql)?;
-            Ok(n as u64)
-        })
-        .await
+        const DELETE: &str = "DELETE FROM embeddings
+             WHERE content_hash NOT IN (SELECT DISTINCT content_hash FROM chunks)";
+
+        self.with_conn(|c| Ok(c.execute(DELETE, [])? as u64)).await
     }
 
     /// Number of rows in the cache, and the bytes they hold.
     pub async fn cache_stats(&self) -> Result<(u64, u64)> {
-        self.with_conn(move |c| {
-            let rows: i64 = c
-                .query_row("SELECT count(*) FROM embeddings", [], |r| r.get(0))
-                .map_err(sql)?;
-            let bytes: i64 = c
-                .query_row(
-                    "SELECT coalesce(sum(length(vec)), 0) FROM embeddings",
-                    [],
-                    |r| r.get(0),
-                )
-                .map_err(sql)?;
-            Ok((rows.max(0) as u64, bytes.max(0) as u64))
-        })
-        .await
+        const ROWS: &str = "SELECT count(*) FROM embeddings";
+        const BYTES: &str = "SELECT coalesce(sum(length(vec)), 0) FROM embeddings";
+
+        self.with_conn(|c| Ok((count(c, ROWS, [])?, count(c, BYTES, [])?)))
+            .await
     }
+}
 
-    // -----------------------------------------------------------------------
-    // `vectors` table — live vectors of the SQLite vector backend
-    // -----------------------------------------------------------------------
-
+/// The `vectors` table: the live vectors of each project.
+impl Bucket {
     /// Loads every live vector of a project, for a cold matrix rebuild.
     pub async fn load_vectors(
         &self,
         project: &ProjectId,
     ) -> Result<Vec<(ChunkId, VectorPayload, Vec<f32>)>> {
-        let pid = project.to_string();
+        const SELECT: &str = "SELECT chunk_id, vec, path, lang, kind, symbol
+             FROM vectors WHERE project_id = ?1";
+
+        let project = project.to_string();
         self.with_conn(move |c| {
-            let mut stmt = c
-                .prepare(
-                    "SELECT chunk_id, vec, path, lang, kind, symbol
-                     FROM vectors WHERE project_id = ?1",
-                )
-                .map_err(sql)?;
-            let mut rows = stmt.query([&pid]).map_err(sql)?;
-            let mut out = Vec::new();
-            while let Some(row) = rows.next().map_err(sql)? {
-                let id: String = row.get(0).map_err(sql)?;
-                let blob: Vec<u8> = row.get(1).map_err(sql)?;
-                let lang: String = row.get(3).map_err(sql)?;
-                let kind: String = row.get(4).map_err(sql)?;
-                let payload = VectorPayload {
-                    path: row.get(2).map_err(sql)?,
-                    lang: Lang::parse(&lang).unwrap_or(Lang::Other),
-                    kind: ChunkKind::parse(&kind).unwrap_or(ChunkKind::Text),
-                    symbol: row.get(5).map_err(sql)?,
-                };
-                out.push((ChunkId::from_hex(id), payload, blob_to_vec(&blob)?));
-            }
-            Ok(out)
+            c.prepare(SELECT)?
+                .query_and_then([&project], |row| {
+                    let record = read_record(row)?;
+                    Ok((record.id, record.payload, record.vector))
+                })?
+                .collect()
         })
         .await
     }
 
     /// Writes vectors for the SQLite backend.
     pub async fn put_vectors(&self, project: &ProjectId, records: Vec<VectorRecord>) -> Result<()> {
-        if records.is_empty() {
-            return Ok(());
-        }
-        let pid = project.to_string();
-        self.with_conn(move |c| {
-            let tx = c.unchecked_transaction().map_err(sql)?;
-            {
-                let mut stmt = tx
-                    .prepare(
-                        "INSERT INTO vectors
-                             (project_id, chunk_id, dim, vec, path, lang, kind, symbol)
-                         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
-                         ON CONFLICT(project_id, chunk_id) DO UPDATE SET
-                             dim = excluded.dim, vec = excluded.vec, path = excluded.path,
-                             lang = excluded.lang, kind = excluded.kind, symbol = excluded.symbol",
-                    )
-                    .map_err(sql)?;
-                for r in &records {
-                    stmt.execute(params![
-                        pid,
-                        r.id.as_str(),
-                        r.vector.len() as i64,
-                        vec_to_blob(&r.vector),
-                        r.payload.path,
-                        r.payload.lang.as_str(),
-                        r.payload.kind.as_str(),
-                        r.payload.symbol,
-                    ])
-                    .map_err(sql)?;
-                }
-            }
-            tx.commit().map_err(sql)?;
-            Ok(())
-        })
-        .await
+        let project = project.to_string();
+        self.with_conn(move |c| write_records(c, &project, &records))
+            .await
     }
 
-    /// Evicts vectors by chunk id.
+    /// Evicts vectors by chunk id, returning how many existed.
     pub async fn delete_vectors(&self, project: &ProjectId, ids: Vec<ChunkId>) -> Result<u64> {
-        if ids.is_empty() {
-            return Ok(0);
-        }
-        let pid = project.to_string();
-        self.with_conn(move |c| {
-            let tx = c.unchecked_transaction().map_err(sql)?;
-            let mut removed = 0u64;
-            for batch in ids.chunks(HASH_BATCH) {
-                let owned: Vec<String> = batch.iter().map(|i| i.to_string()).collect();
-                let holes = (0..owned.len())
-                    .map(|i| format!("?{}", i + 2))
-                    .collect::<Vec<_>>()
-                    .join(", ");
-                let mut binds: Vec<&dyn rusqlite::ToSql> = Vec::with_capacity(owned.len() + 1);
-                binds.push(&pid);
-                for id in &owned {
-                    binds.push(id);
-                }
-                removed += tx
-                    .execute(
-                        &format!(
-                            "DELETE FROM vectors WHERE project_id = ?1 AND chunk_id IN ({holes})"
-                        ),
-                        binds.as_slice(),
-                    )
-                    .map_err(sql)? as u64;
-            }
-            tx.commit().map_err(sql)?;
-            Ok(removed)
-        })
-        .await
+        let project = project.to_string();
+        self.with_conn(move |c| delete_records(c, &project, &ids))
+            .await
     }
 
     /// Drops every vector of a project.
     pub async fn clear_vectors(&self, project: &ProjectId) -> Result<()> {
-        let pid = project.to_string();
+        const DELETE: &str = "DELETE FROM vectors WHERE project_id = ?1";
+
+        let project = project.to_string();
         self.with_conn(move |c| {
-            c.execute("DELETE FROM vectors WHERE project_id = ?1", [&pid])
-                .map_err(sql)?;
+            c.execute(DELETE, [&project])?;
             Ok(())
         })
         .await
@@ -265,19 +118,105 @@ impl Bucket {
 
     /// Live vector count of a project.
     pub async fn count_vectors(&self, project: &ProjectId) -> Result<u64> {
-        let pid = project.to_string();
-        self.with_conn(move |c| {
-            let n: i64 = c
-                .query_row(
-                    "SELECT count(*) FROM vectors WHERE project_id = ?1",
-                    [&pid],
-                    |r| r.get(0),
-                )
-                .map_err(sql)?;
-            Ok(n.max(0) as u64)
-        })
-        .await
+        const COUNT: &str = "SELECT count(*) FROM vectors WHERE project_id = ?1";
+
+        let project = project.to_string();
+        self.with_conn(move |c| count(c, COUNT, [&project])).await
     }
+}
+
+fn read_cached(
+    c: &Connection,
+    recipe: &str,
+    hashes: &[ContentHash],
+) -> SqlResult<HashMap<String, Vec<f32>>> {
+    let mut select =
+        c.prepare("SELECT vec FROM embeddings WHERE recipe = ?1 AND content_hash = ?2")?;
+    let mut found = HashMap::with_capacity(hashes.len());
+    for hash in hashes {
+        if let Some(vector) = first(&mut select, [recipe, hash.as_str()], read_vector)? {
+            found.insert(hash.to_string(), vector);
+        }
+    }
+    Ok(found)
+}
+
+fn write_cached(c: &Connection, recipe: &str, items: &[(ContentHash, Vec<f32>)]) -> SqlResult<()> {
+    const INSERT: &str = "INSERT INTO embeddings (recipe, content_hash, dim, vec, created_at)
+         VALUES (?1, ?2, ?3, ?4, ?5)
+         ON CONFLICT(recipe, content_hash) DO NOTHING";
+
+    let now = now_unix();
+    let tx = c.unchecked_transaction()?;
+    for (hash, vector) in items {
+        let (dim, blob) = (vector.len() as i64, vec_to_blob(vector));
+        tx.prepare_cached(INSERT)?
+            .execute(params![recipe, hash.as_str(), dim, blob, now])?;
+    }
+    tx.commit()?;
+    Ok(())
+}
+
+fn write_records(c: &Connection, project: &str, records: &[VectorRecord]) -> SqlResult<()> {
+    const UPSERT: &str = "INSERT INTO vectors
+             (project_id, chunk_id, dim, vec, path, lang, kind, symbol)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+         ON CONFLICT(project_id, chunk_id) DO UPDATE SET
+             dim = excluded.dim, vec = excluded.vec, path = excluded.path,
+             lang = excluded.lang, kind = excluded.kind, symbol = excluded.symbol";
+
+    let tx = c.unchecked_transaction()?;
+    for record in records {
+        let payload = &record.payload;
+        tx.prepare_cached(UPSERT)?.execute(params![
+            project,
+            record.id.as_str(),
+            record.vector.len() as i64,
+            vec_to_blob(&record.vector),
+            payload.path,
+            payload.lang.as_str(),
+            payload.kind.as_str(),
+            payload.symbol,
+        ])?;
+    }
+    tx.commit()?;
+    Ok(())
+}
+
+fn delete_records(c: &Connection, project: &str, ids: &[ChunkId]) -> SqlResult<u64> {
+    const DELETE: &str = "DELETE FROM vectors WHERE project_id = ?1 AND chunk_id = ?2";
+
+    let tx = c.unchecked_transaction()?;
+    let mut removed = 0;
+    for id in ids {
+        removed += tx.prepare_cached(DELETE)?.execute([project, id.as_str()])?;
+    }
+    tx.commit()?;
+    Ok(removed as u64)
+}
+
+fn read_record(row: &Row<'_>) -> SqlResult<VectorRecord> {
+    let lang: String = row.get("lang")?;
+    let kind: String = row.get("kind")?;
+    Ok(VectorRecord {
+        id: ChunkId::from_hex(row.get::<_, String>("chunk_id")?),
+        vector: read_vector(row)?,
+        payload: VectorPayload {
+            path: row.get("path")?,
+            lang: Lang::parse(&lang).unwrap_or(Lang::Other),
+            kind: ChunkKind::parse(&kind).unwrap_or(ChunkKind::Text),
+            symbol: row.get("symbol")?,
+        },
+    })
+}
+
+/// Decodes the `vec` column straight from SQLite's own buffer.
+fn read_vector(row: &Row<'_>) -> SqlResult<Vec<f32>> {
+    let blob = row
+        .get_ref("vec")?
+        .as_blob()
+        .map_err(rusqlite::Error::from)?;
+    Ok(blob_to_vec(blob)?)
 }
 
 #[cfg(test)]
