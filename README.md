@@ -12,7 +12,7 @@
 </p>
 <p align="center">
   <img alt="Version 0.5.0" src="https://img.shields.io/badge/version-0.5.0-2E7D32?style=flat-square&labelColor=1b1b2b">
-  <img alt="Rust 1.88+" src="https://img.shields.io/badge/rust-1.88%2B-FF7A45?style=flat-square&labelColor=1b1b2b">
+  <img alt="Rust 1.99+" src="https://img.shields.io/badge/rust-1.99%2B-FF7A45?style=flat-square&labelColor=1b1b2b">
   <img alt="Chunkers: 10 languages" src="https://img.shields.io/badge/chunkers-10%20languages-1D6FB8?style=flat-square&labelColor=1b1b2b">
   <img alt="Tests: 886" src="https://img.shields.io/badge/tests-886-9C27B0?style=flat-square&labelColor=1b1b2b">
 </p>
