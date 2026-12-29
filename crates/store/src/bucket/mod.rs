@@ -18,6 +18,7 @@ mod chunks;
 mod embeddings;
 mod projects;
 pub(crate) mod schema;
+mod space;
 mod sql;
 
 use std::path::{Path, PathBuf};

@@ -106,7 +106,7 @@ cargo +1.99.0 clippy --workspace --all-targets -- -D warnings
 
 ```bash
 make check                  # fmt-check + clippy -D warnings + test + layers + sizes + imports
-make test                   # 924 tests
+make test                   # 936 tests
 make bench                  # measures the vector scan (release)
 make install                # findery + finderyd + MCP bridge into ~/.cargo/bin
 make models-install         # a native model runtime: llama.cpp + llama-swap on :8090 (runtime/)

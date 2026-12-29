@@ -219,6 +219,30 @@ files, 3.8 GB together on a cold disk, took 15 s, before the daemon answers. Tha
 is why a client waits up to two minutes for a daemon it started
 (`STARTUP_DEADLINE`).
 
+### Disk space (`bucket/space.rs`)
+
+SQLite keeps the pages of deleted rows for the rows to come. `Bucket::reclaim`
+rewrites the file without them (`VACUUM`), from 8 MB and a tenth of the file
+unused; below that, the next syncs reuse the space.
+
+The daemon calls it on every open bucket once it answers
+(`Indexer::reclaim_disk`), one file at a time: 5 s for 443 MB, 23 s for 2.2 GB.
+The queries on that bucket wait meanwhile; the others do not. It needs free disk
+space for the copies it writes. A failure is a warning in the log, and the next
+start tries again.
+
+Measured on copies of real files at 1024 dims, version 1 to version 2:
+
+|  Chunks |   Before |        After |
+|--------:|---------:|-------------:|
+|  28,310 |   443 MB |   **306 MB** |
+|  44,956 |   558 MB |   **359 MB** |
+|  57,247 |   891 MB |   **628 MB** |
+| 194,835 | 2,244 MB | **1,386 MB** |
+
+A file gains less when its cache keeps many vectors no chunk uses any more: 19,000
+in the first one (`gc_embeddings`, below).
+
 ### Concurrency
 
 WAL + `synchronous = NORMAL`. A single `Mutex<Option<Connection>>`, every

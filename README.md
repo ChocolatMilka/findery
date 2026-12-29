@@ -14,7 +14,7 @@
   <img alt="Version 0.6.0" src="https://img.shields.io/badge/version-0.6.0-2E7D32?style=flat-square&labelColor=1b1b2b">
   <img alt="Rust 1.99+" src="https://img.shields.io/badge/rust-1.99%2B-FF7A45?style=flat-square&labelColor=1b1b2b">
   <img alt="Chunkers: 10 languages" src="https://img.shields.io/badge/chunkers-10%20languages-1D6FB8?style=flat-square&labelColor=1b1b2b">
-  <img alt="Tests: 924" src="https://img.shields.io/badge/tests-924-9C27B0?style=flat-square&labelColor=1b1b2b">
+  <img alt="Tests: 936" src="https://img.shields.io/badge/tests-936-9C27B0?style=flat-square&labelColor=1b1b2b">
 </p>
 <p align="center">
   <img alt="Search: hybrid vector + BM25" src="https://img.shields.io/badge/search-vector%20%2B%20BM25-5B4BE1?style=flat-square&labelColor=1b1b2b">
@@ -40,7 +40,7 @@
 > in plain words comes back as a line number.
 
 > **Status.** `0.6.x`: the engine, the CLI, the HTTP API and the MCP bridge run natively on Windows (an
-> `.msi` ships), on Linux, and in Docker. The suite is 924 tests under `clippy -D warnings`, with three
+> `.msi` ships), on Linux, and in Docker. The suite is 936 tests under `clippy -D warnings`, with three
 > watchdogs on the structure. Open work is in [`.claude/roadmap/`](.claude/roadmap/README.md), not hidden here.
 
 ## 📊 At a glance
@@ -55,7 +55,7 @@
 | **Store** | Embedded SQLite — exact in-RAM scan, **12 ms at 50k chunks**, no service to run — or Qdrant (HNSW) beyond ~150k chunks. Switching re-embeds nothing |
 | **Feeding it** | The daemon walks what it can see; a client walks what it cannot and pushes the contents. Same walk, same write path, so a container or another machine needs **nothing mounted** |
 | **Failure** | A file that cannot be read becomes a `warning` in the sync report, never a silent skip. A search whose vectors cannot be had answers from keywords and says so |
-| **Verification** | `make check`: `fmt`, `clippy -D warnings`, 924 tests, and three watchdogs — `check_layers.sh` (the layer law), `check_file_size.sh` (≤ 450 lines of code per file), `check_imports.sh` (imports grouped by layer). Performance claims are reproducible with `make bench` |
+| **Verification** | `make check`: `fmt`, `clippy -D warnings`, 936 tests, and three watchdogs — `check_layers.sh` (the layer law), `check_file_size.sh` (≤ 450 lines of code per file), `check_imports.sh` (imports grouped by layer). Performance claims are reproducible with `make bench` |
 | **Exit** | Your vectors export as JSONL / JSON / raw `float32`. The bucket is the durable truth, the vector store is reconstructible from it |
 
 ---
@@ -423,7 +423,7 @@ until the end-to-end benchmark exists ([roadmap R8](.claude/roadmap/README.md)).
 | Vector scan, 50k chunks at 1024 dims | 5 ms                                      |
 | Search, end to end (query embedded)  | 15 – 60 ms                                |
 | Daemon RAM, 50k chunks at 1024 dims  | ~75 MB (51 MB of it the vectors)          |
-| Disk, bucket + cache                 | ~535 MB (~10.7 kB per chunk at 1024 dims) |
+| Disk, bucket + cache                 | ~400 MB (~8 kB per chunk at 1024 dims)    |
 
 The break-even point is reached within a handful of sessions: a single
 avoided exploration pays back several minutes of indexing.
@@ -550,7 +550,7 @@ an **embedded** ANN index was measured and then ruled out — is in
 
 ```bash
 make check     # fmt-check + clippy -D warnings + test + the three watchdogs
-make test      # 924 tests
+make test      # 936 tests
 make bench     # vector scan measurement
 ```
 
