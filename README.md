@@ -11,7 +11,7 @@
   <img alt="MCP for Claude Code" src="https://img.shields.io/badge/MCP-Claude%20Code-5B4BE1?style=for-the-badge&labelColor=1b1b2b">
 </p>
 <p align="center">
-  <img alt="Version 0.6.0" src="https://img.shields.io/badge/version-0.6.0-2E7D32?style=flat-square&labelColor=1b1b2b">
+  <img alt="Version 0.7.0" src="https://img.shields.io/badge/version-0.7.0-2E7D32?style=flat-square&labelColor=1b1b2b">
   <img alt="Rust 1.99+" src="https://img.shields.io/badge/rust-1.99%2B-FF7A45?style=flat-square&labelColor=1b1b2b">
   <img alt="Chunkers: 10 languages" src="https://img.shields.io/badge/chunkers-10%20languages-1D6FB8?style=flat-square&labelColor=1b1b2b">
   <img alt="Tests: 936" src="https://img.shields.io/badge/tests-936-9C27B0?style=flat-square&labelColor=1b1b2b">
@@ -39,7 +39,7 @@
 > **findery** *(n.)* — a place where finding gets done. The model is warm, the index is yours, and a question
 > in plain words comes back as a line number.
 
-> **Status.** `0.6.x`: the engine, the CLI, the HTTP API and the MCP bridge run natively on Windows (an
+> **Status.** `0.7.x`: the engine, the CLI, the HTTP API and the MCP bridge run natively on Windows (an
 > `.msi` ships), on Linux, and in Docker. The suite is 936 tests under `clippy -D warnings`, with three
 > watchdogs on the structure. Open work is in [`.claude/roadmap/`](.claude/roadmap/README.md), not hidden here.
 
@@ -102,7 +102,7 @@ script — same names, same commands:
 binaries in `Program Files`, `findery` on your `PATH`:
 
 ```powershell
-msiexec /i findery-0.6.0-x64.msi     # from the latest release
+msiexec /i findery-0.7.0-x64.msi     # from the latest release
 findery --version
 ```
 
