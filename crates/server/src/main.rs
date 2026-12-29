@@ -94,6 +94,8 @@ async fn run() -> Result<()> {
         .await
         .map_err(|e| Error::Config(format!("cannot bind `{bind}`: {e}")))?;
     tracing::info!(%bind, authenticated, "listening");
+    let compacting = indexer.clone();
+    tokio::spawn(async move { compacting.reclaim_disk().await });
 
     axum::serve(listener, app)
         .with_graceful_shutdown(shutdown_signal(asked_to_stop))

@@ -3,6 +3,7 @@
 //! directory. Only the embedder is swapped for the mock (CONV-036).
 
 mod adoption;
+mod disk;
 mod drain;
 mod duplicates;
 mod lifecycle;

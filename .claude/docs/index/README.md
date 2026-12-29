@@ -159,6 +159,10 @@ The order is the point, each step a precondition of the next:
    - A family whose projects are **all** detached is not opened.
    - A row that cannot be read is in `health`, never a project silently gone.
 
+Once the daemon answers, it calls `reclaim_disk` (`storage/disk.rs`), which gives
+back the space the open buckets no longer use (`.claude/docs/store/README.md` §1).
+It is not a boot step because a large file takes seconds.
+
 ---
 
 ## 1. Incremental sync

@@ -60,28 +60,6 @@ hash)` from the last successful push, restoring gate 1 on the client side.
 
 If it stays under a second, the cache is complexity for nothing.
 
-### R2b — Deduplicate `embeddings` and `vectors` on the `sqlite` side
-
-Measured on a real bucket: `embeddings` and `vectors` carry **exactly the
-same bytes** (1055 rows, 540 160 B on each side at 128 dims).
-
-Every vector is therefore written to disk twice — once in the content-addressed
-cache, once in the project's live set. At 1024 dims and 50k chunks, that's
-**205 MB duplicated**.
-
-*Why it's like this*: `vectors` makes `SqliteVectorStore` self-contained — it
-carries the payload (path, lang, kind, symbol) the cache doesn't have, and
-the cache is indexed by `(recipe, content_hash)`, not by chunk.
-
-*Lead*: `vectors` keeps only `chunk_id` + payload + `content_hash`, and both
-readers — the matrix at warm-up, the exact ranking of a shortlist — join on
-`embeddings`. `SqliteVectorStore` already holds the `Bucket`, so no layer moves.
-
-*To measure before*: the cost of the join on a cold start, against the
-205 MB saved.
-
-If warm-up goes from 200 ms to 2 s, the trade-off is bad.
-
 ### R3 — Context expansion inside a search
 
 `read {locator, context}` (`GET /v1/projects/{id}/chunks`) already returns the

@@ -154,6 +154,7 @@ mod tests {
             ..config_in(dir.path())
         };
         let bucket = open_bucket(&cfg, DEFAULT_BUCKET).expect("bucket");
+        bucket.claim_recipe("mock:2").await.expect("claim");
         let store = build_vector_store(&cfg, bucket, "").expect("store");
         assert_eq!(store.backend(), "sqlite");
 
@@ -163,6 +164,7 @@ mod tests {
                 &p,
                 &[VectorRecord {
                     id: findery_core::ids::ChunkId::derive(&p, "a.rs", 0),
+                    content_hash: findery_core::ids::ContentHash::of(b"a"),
                     vector: vec![1.0, 0.0],
                     payload: VectorPayload {
                         path: "a.rs".into(),

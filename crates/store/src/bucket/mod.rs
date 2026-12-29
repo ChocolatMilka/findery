@@ -14,10 +14,11 @@
 //! the last `Arc` — a search in flight, a finished job still holding its handle
 //! — and on Windows a file whose lock outlives its removal cannot be removed.
 
-mod cache;
 mod chunks;
+mod embeddings;
 mod projects;
 pub(crate) mod schema;
+mod space;
 mod sql;
 
 use std::path::{Path, PathBuf};
@@ -29,6 +30,7 @@ use rusqlite::{Connection, OpenFlags, OptionalExtension};
 
 use findery_core::{Error, Result};
 
+pub use self::embeddings::{blob_to_vec, vec_to_blob};
 use self::sql::{SqlError, SqlResult};
 use crate::files::journal;
 
@@ -351,29 +353,6 @@ pub(crate) fn read_recipe(conn: &Connection) -> SqlResult<Option<String>> {
     Ok(recipe)
 }
 
-/// Serializes a vector as little-endian `f32`.
-pub fn vec_to_blob(v: &[f32]) -> Vec<u8> {
-    let mut out = Vec::with_capacity(v.len() * 4);
-    for x in v {
-        out.extend_from_slice(&x.to_le_bytes());
-    }
-    out
-}
-
-/// Parses a little-endian `f32` blob back into a vector.
-pub fn blob_to_vec(blob: &[u8]) -> Result<Vec<f32>> {
-    if !blob.len().is_multiple_of(4) {
-        return Err(Error::Store(format!(
-            "vector blob of {} bytes is not f32-aligned",
-            blob.len()
-        )));
-    }
-    // `as_chunks` hands back the whole 4-byte groups and whatever tail is left
-    // over; the alignment check above is what makes that tail empty.
-    let (words, _) = blob.as_chunks::<4>();
-    Ok(words.iter().copied().map(f32::from_le_bytes).collect())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -401,14 +380,6 @@ mod tests {
             cat.claim_recipe("openai:3072").await.expect("claim"),
             Some("qwen3:1024".to_string())
         );
-    }
-
-    #[test]
-    fn vector_blobs_round_trip() {
-        let v = vec![1.0f32, -0.5, 0.25];
-        let blob = vec_to_blob(&v);
-        assert_eq!(blob_to_vec(&blob).expect("parse"), v);
-        assert!(blob_to_vec(&[0u8; 3]).is_err());
     }
 
     /// The lock on the file is the close's to release, not the last clone's:
