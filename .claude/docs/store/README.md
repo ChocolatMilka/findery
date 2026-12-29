@@ -193,7 +193,7 @@ finds before it opens a file (`.claude/docs/index/README.md` §5).
 
 ## 1. The bucket
 
-### Schema (`bucket/schema.rs`, `user_version = 1`)
+### Schema (`bucket/schema/`, `user_version = 1`)
 
 | Table        | Role                                                  |
 |--------------|-------------------------------------------------------|
