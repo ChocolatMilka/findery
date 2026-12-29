@@ -13,7 +13,7 @@ use super::sql::SqlResult;
 
 /// One file per version, each taking a database from the version before it. To
 /// change the schema, append one.
-const MIGRATIONS: [&str; 1] = [include_str!("v1.sql")];
+const MIGRATIONS: [&str; 2] = [include_str!("v1.sql"), include_str!("v2.sql")];
 
 /// Schema version this binary writes.
 pub const SCHEMA_VERSION: i64 = MIGRATIONS.len() as i64;
@@ -81,6 +81,77 @@ mod tests {
             .expect("bump");
         let err = Error::from(migrate(&conn).expect_err("must refuse"));
         assert_eq!(err.code(), "store");
+    }
+
+    /// A version 1 file with two chunks and their vectors, only the first of
+    /// which is in the cache.
+    fn version_1_file(recipe: Option<&str>) -> Connection {
+        let conn = Connection::open_in_memory().expect("in-memory db");
+        conn.execute_batch(MIGRATIONS[0]).expect("version 1");
+        conn.pragma_update(None, "user_version", 1).expect("stamp");
+        conn.execute_batch(
+            "INSERT INTO chunks VALUES
+                 ('c1', 'p', 'a.rs', 'rust', 0, 'function', 'f', NULL, 1, 2, 'h1', 'fn f'),
+                 ('c2', 'p', 'b.rs', 'rust', 0, 'function', 'g', NULL, 1, 2, 'h2', 'fn g');
+             INSERT INTO embeddings VALUES ('mock:1', 'h1', 1, x'0000803f', 7);
+             INSERT INTO vectors VALUES
+                 ('p', 'c1', 1, x'0000803f', 'a.rs', 'rust', 'function', 'f'),
+                 ('p', 'c2', 1, x'00000040', 'b.rs', 'rust', 'function', 'g');",
+        )
+        .expect("rows");
+        if let Some(recipe) = recipe {
+            conn.execute("INSERT INTO meta VALUES ('embedding_recipe', ?1)", [recipe])
+                .expect("recipe");
+        }
+        conn
+    }
+
+    fn live_vectors(conn: &Connection) -> Vec<(String, String, Vec<u8>)> {
+        let mut select = conn
+            .prepare("SELECT chunk_id, path, vec FROM live_vectors ORDER BY chunk_id")
+            .expect("prepare");
+        let rows = select.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)));
+        rows.expect("query").map(|row| row.expect("row")).collect()
+    }
+
+    #[test]
+    fn a_version_1_file_keeps_every_vector_even_one_the_cache_lacks() {
+        let conn = version_1_file(Some("mock:1"));
+        migrate(&conn).expect("migration");
+        assert_eq!(
+            live_vectors(&conn),
+            [
+                ("c1".into(), "a.rs".into(), 1.0f32.to_le_bytes().to_vec()),
+                ("c2".into(), "b.rs".into(), 2.0f32.to_le_bytes().to_vec()),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_version_1_file_without_a_recipe_keeps_its_chunks_and_no_vector() {
+        let conn = version_1_file(None);
+        migrate(&conn).expect("migration");
+        let rows = |table: &str| -> i64 {
+            conn.query_row(&format!("SELECT count(*) FROM {table}"), [], |r| r.get(0))
+                .expect("count")
+        };
+        assert_eq!(rows("chunks"), 2);
+        assert_eq!(rows("vectors"), 0);
+    }
+
+    /// A migration that fails half-way must leave the file as it was, still
+    /// readable by the version that wrote it.
+    #[test]
+    fn a_migration_that_fails_changes_nothing() {
+        let conn = version_1_file(Some("mock:1"));
+        conn.execute_batch("CREATE TABLE vectors_v1 (x)")
+            .expect("a table in the way");
+        migrate(&conn).expect_err("the rename is refused");
+        assert_eq!(user_version(&conn).expect("version"), 1);
+        let kept: i64 = conn
+            .query_row("SELECT count(vec) FROM vectors", [], |r| r.get(0))
+            .expect("the old table");
+        assert_eq!(kept, 2);
     }
 
     #[test]

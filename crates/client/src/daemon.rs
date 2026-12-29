@@ -24,9 +24,11 @@ use crate::Client;
 
 /// How long to wait for a freshly started daemon to answer.
 ///
-/// It has to open the bucket, probe the embedding runtime and warm nothing —
-/// a couple of seconds on a cold disk, more when the model is still loading.
-const STARTUP_DEADLINE: Duration = Duration::from_secs(30);
+/// It has to open the buckets, probe the embedding runtime and warm nothing — a
+/// couple of seconds on a cold disk. The deadline is for the start that follows
+/// an upgrade of the bucket schema: about 4 s per GB of index. A daemon that
+/// died is reported at once, without waiting it out.
+const STARTUP_DEADLINE: Duration = Duration::from_secs(120);
 /// How long to wait on the liveness probe itself.
 const PROBE_TIMEOUT: Duration = Duration::from_millis(900);
 

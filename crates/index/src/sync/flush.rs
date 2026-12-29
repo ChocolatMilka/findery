@@ -198,6 +198,7 @@ async fn write_file(
         };
         records.push(VectorRecord {
             id: chunk.id.clone(),
+            content_hash: chunk.content_hash.clone(),
             vector: vector.clone(),
             payload: VectorPayload {
                 path: chunk.path.clone(),

@@ -44,13 +44,15 @@ impl Bucket {
             .await
     }
 
-    /// Drops cached vectors no live chunk refers to any more.
+    /// Drops cached vectors that neither a chunk nor the live set refers to any
+    /// more. The live set counts: the cache holds the only copy of its vectors.
     ///
     /// Not run automatically: the cache is exactly what makes a moved file free
     /// to re-index, so collecting it eagerly would defeat its purpose.
     pub async fn gc_embeddings(&self) -> Result<u64> {
         const DELETE: &str = "DELETE FROM embeddings
-             WHERE content_hash NOT IN (SELECT DISTINCT content_hash FROM chunks)";
+             WHERE content_hash NOT IN (SELECT content_hash FROM chunks)
+               AND content_hash NOT IN (SELECT content_hash FROM vectors)";
 
         self.with_conn(|c| Ok(c.execute(DELETE, [])? as u64)).await
     }
@@ -91,7 +93,12 @@ fn write_cached(c: &Connection, recipe: &str, items: &[(ContentHash, Vec<f32>)])
 }
 
 /// Caches one vector; a content already cached keeps the vector it has.
-fn cache_vector(c: &Connection, recipe: &str, hash: &ContentHash, vector: &[f32]) -> SqlResult<()> {
+pub(super) fn cache_vector(
+    c: &Connection,
+    recipe: &str,
+    hash: &ContentHash,
+    vector: &[f32],
+) -> SqlResult<()> {
     const INSERT: &str = "INSERT INTO embeddings (recipe, content_hash, dim, vec, created_at)
          VALUES (?1, ?2, ?3, ?4, ?5)
          ON CONFLICT(recipe, content_hash) DO NOTHING";

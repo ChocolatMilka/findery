@@ -1,7 +1,7 @@
 //! The vectors a bucket file holds.
 //!
-//! The [`cache`] holds every vector computed, the [`live`] set those of the chunks
-//! a project has now. Both write one the same way: little-endian `f32`, end to end.
+//! Each is stored **once**, in the [`cache`]. The [`live`] set says which chunks
+//! use it. Both write a vector the same way: little-endian `f32`, end to end.
 
 mod cache;
 mod live;

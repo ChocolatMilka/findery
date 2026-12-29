@@ -9,7 +9,7 @@ use async_trait::async_trait;
 use crate::Result;
 use crate::config::ChunkConfig;
 use crate::embedding::prompt::QueryPrompt;
-use crate::ids::{ChunkId, ProjectId};
+use crate::ids::{ChunkId, ContentHash, ProjectId};
 use crate::model::{ChunkKind, Lang, RawChunk, ScoredChunk, SearchFilter};
 
 /// Turns text into an embedding vector.
@@ -53,6 +53,9 @@ pub struct VectorPayload {
 #[derive(Clone, Debug)]
 pub struct VectorRecord {
     pub id: ChunkId,
+    /// What the vector was computed from. Two records of one hash carry the same
+    /// vector, so a backend may store it once.
+    pub content_hash: ContentHash,
     pub vector: Vec<f32>,
     pub payload: VectorPayload,
 }

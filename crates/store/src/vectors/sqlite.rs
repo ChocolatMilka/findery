@@ -9,8 +9,8 @@
 //!
 //! 1. the **matrix**, one byte per dimension, names a shortlist twice as long
 //!    as what was asked;
-//! 2. the **exact** vectors of that shortlist, read from the `vectors` table,
-//!    give the scores and the order that are returned.
+//! 2. the **exact** vectors of that shortlist, read from the bucket, give the
+//!    scores and the order that are returned.
 //!
 //! The matrix is a cache rebuilt on demand, so a crash loses nothing.
 
@@ -233,10 +233,12 @@ impl VectorStore for SqliteVectorStore {
 
 #[cfg(test)]
 mod tests {
+    use findery_core::ids::ContentHash;
     use findery_core::model::{ChunkKind, Lang};
     use findery_core::traits::VectorPayload;
 
     use super::*;
+    use crate::bucket::vec_to_blob;
 
     fn payload(path: &str, kind: ChunkKind) -> VectorPayload {
         VectorPayload {
@@ -250,15 +252,21 @@ mod tests {
     fn record(p: &ProjectId, path: &str, ordinal: u32, v: Vec<f32>) -> VectorRecord {
         VectorRecord {
             id: ChunkId::derive(p, path, ordinal),
+            content_hash: ContentHash::of(&vec_to_blob(&v)),
             vector: v,
             payload: payload(path, ChunkKind::Function),
         }
     }
 
+    async fn claimed_bucket() -> Bucket {
+        let bucket = Bucket::open_in_memory().expect("bucket");
+        bucket.claim_recipe("mock:2").await.expect("claim");
+        bucket
+    }
+
     async fn store() -> (SqliteVectorStore, ProjectId) {
-        let cat = Bucket::open_in_memory().expect("bucket");
         (
-            SqliteVectorStore::new(cat),
+            SqliteVectorStore::new(claimed_bucket().await),
             ProjectId::new("demo").expect("id"),
         )
     }
@@ -352,7 +360,7 @@ mod tests {
 
     #[tokio::test]
     async fn the_matrix_survives_a_cold_restart() {
-        let cat = Bucket::open_in_memory().expect("bucket");
+        let cat = claimed_bucket().await;
         let p = ProjectId::new("demo").expect("id");
         let first = SqliteVectorStore::new(cat.clone());
         first
@@ -390,7 +398,7 @@ mod tests {
     /// table.
     #[tokio::test]
     async fn a_cold_project_of_another_width_is_refused() {
-        let cat = Bucket::open_in_memory().expect("bucket");
+        let cat = claimed_bucket().await;
         let p = ProjectId::new("demo").expect("id");
         SqliteVectorStore::new(cat.clone())
             .upsert(&p, &[record(&p, "a.rs", 0, vec![1.0, 0.0])])

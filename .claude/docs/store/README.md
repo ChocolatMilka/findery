@@ -48,10 +48,9 @@ two to disagree.
 That is also what makes `findery bucket rm` a deletion of the family's files
 rather than a cascade.
 
-> **Note** — with the `sqlite` backend each vector is stored **twice**: once in
-> `embeddings` (the content-addressed cache) and once in `vectors` (the
-> project's live set, which also carries the payload). Roadmap R2b carries the
-> measurement and the deduplication path.
+> **Note** — each vector is stored **once**, in `embeddings` (the
+> content-addressed cache). With the `sqlite` backend, a row of `vectors` says
+> that a chunk is live and names its vector by content hash (§2).
 
 ### Families and members (`files/layout.rs`)
 
@@ -193,21 +192,32 @@ finds before it opens a file (`.claude/docs/index/README.md` §5).
 
 ## 1. The bucket
 
-### Schema (`bucket/schema/`, `user_version = 1`)
+### Schema (`bucket/schema/`, `user_version = 2`)
 
-| Table        | Role                                                  |
-|--------------|-------------------------------------------------------|
-| `projects`   | definition + `last_sync_at`                           |
-| `files`      | `(size, mtime_ns, content_hash)` — sync gates 1 and 2 |
-| `chunks`     | the text, the lines, the symbol, the `content_hash`   |
-| `embeddings` | **the cache**, keyed `(recipe, content_hash)`         |
-| `vectors`    | live vectors for the `sqlite` backend                 |
-| `chunks_fts` | FTS5, the BM25 leg of hybrid search                   |
-| `meta`       | schema version, `embedding_recipe`                    |
+| Table          | Role                                                |
+|----------------|-----------------------------------------------------|
+| `projects`     | definition + `last_sync_at`                         |
+| `files`        | `(size, mtime_ns, content_hash)` — sync gates 1, 2  |
+| `chunks`       | the text, the lines, the symbol, the `content_hash` |
+| `embeddings`   | **the cache**, keyed `(recipe, content_hash)`       |
+| `vectors`      | live set of the `sqlite` backend, by `content_hash` |
+| `live_vectors` | a view: `vectors` joined to `embeddings`            |
+| `chunks_fts`   | FTS5, the BM25 leg of hybrid search                 |
+| `meta`         | `embedding_recipe`, `vector_namespace`              |
 
 `chunks` and `chunks_fts` are written **in the same transaction**
 (CONV-027): a full-text index that lags returns hits pointing at text that's
 gone, which is worse than having no BM25 leg at all.
+
+One SQL file per version (`schema/v1.sql`, `v2.sql`). The missing ones run in a
+single transaction when a file is opened, so a file is at one version or at the
+next, never between. An older binary refuses a newer file, and says to upgrade.
+
+A version 1 file held each vector twice. Its migration drops the second copy and
+embeds nothing: a vector the cache lacks is saved there first. Four real
+files, 3.8 GB together on a cold disk, took 15 s, before the daemon answers. That
+is why a client waits up to two minutes for a daemon it started
+(`STARTUP_DEADLINE`).
 
 ### Concurrency
 
@@ -261,10 +271,11 @@ branch is switched back.
 
 ## 2. The `sqlite` backend — a scan in RAM, ranked exactly
 
-Exact vectors are durable in the `vectors` table. RAM holds a **matrix** per
-project (`vectors/matrix.rs`), built the first time the project is **searched**:
-one signed byte per dimension, plus one scale per row. A sync keeps a warm matrix
-up to date and leaves a cold project cold, so indexing alone costs no RAM.
+Exact vectors are durable in the bucket, read through the `live_vectors` view.
+RAM holds a **matrix** per project (`vectors/matrix.rs`), built the first time the
+project is **searched**: one signed byte per dimension, plus one scale per row. A
+sync keeps a warm matrix up to date and leaves a cold project cold, so indexing
+alone costs no RAM.
 
 This is **not** "search with SQL". A search runs in two steps:
 
@@ -276,17 +287,13 @@ This is **not** "search with SQL". A search runs in two steps:
 ### What the matrix costs, and what it does not lose
 
 Measured on a real 50,484-chunk project at 1024 dims, daemon alone; medians of
-three alternated runs. The two search times also owe to the primary key of §1:
+three alternated runs. The search time also owes to the primary key of §1:
 
 |                              | `f32` matrix | `int8` matrix |
 |------------------------------|-------------:|--------------:|
 | RAM, after the searches      |       295 MB |     **75 MB** |
 | RAM, peak                    |       540 MB |     **76 MB** |
-| Four searches at once, cold  |        2.9 s |     **0.8 s** |
 | One search, warm, end to end |       107 ms |     **59 ms** |
-
-The cold figure depends on what the OS has cached of the file: it ranged from
-0.7 to 6.4 s.
 
 The answers are the same: 16 queries at `k = 50` returned the same 800 hits in
 the same order. Recall against the exact scan, over 24 embedded queries and 100
@@ -306,9 +313,24 @@ Three choices hold the memory down:
 - a load and the writes to `vectors` take turns: the legs of a search, which
   start together, load a project once, and a load never misses a write
 
-A matrix is **not** evicted when its project goes idle. Reading one back from a
-disk that has not cached it takes seconds (9 s for 50k chunks), which is a poor
-trade for 1 kB per chunk.
+### What the first search of a project costs
+
+It loads the matrix, so it reads every vector of the project. They are read **in
+the order they sit in the file** (`SELECT_IN_FILE_ORDER`): the rows are sorted
+first, without their vectors.
+
+First vector search on 28,310 chunks, daemon just started and file dropped from
+the OS cache, three runs of each:
+
+| Where the vectors are read     | First search     |
+|--------------------------------|-----------------:|
+| Their own copy, in key order   |            3.5 s |
+| The cache, in file order       |  **0.7 – 1.0 s** |
+
+When the OS has the file cached, sorting costs about 0.1 s more.
+
+A matrix is **not** evicted when its project goes idle: that wait at every return
+is a poor trade for 1 kB per chunk.
 
 ### The numbers — `make bench` (release, re-run on your own machine)
 

@@ -1,32 +1,45 @@
 //! The live set: which chunks of a project have a vector, for the SQLite backend.
 //!
-//! A row of `vectors` holds the vector of a chunk and what a filter reads.
+//! A row of `vectors` names its vector by content hash and holds what a filter
+//! reads. The `live_vectors` view joins it to the cache, where the vector is.
 
 use rusqlite::{Connection, Row, params};
 
-use findery_core::Result;
-use findery_core::ids::{ChunkId, ProjectId};
+use findery_core::ids::{ChunkId, ContentHash, ProjectId};
 use findery_core::model::{ChunkKind, Lang};
 use findery_core::traits::{VectorPayload, VectorRecord};
+use findery_core::{Error, Result};
 
-use super::{read_vector, vec_to_blob};
-use crate::bucket::Bucket;
+use super::cache::cache_vector;
+use super::read_vector;
 use crate::bucket::sql::{SqlResult, count, first};
+use crate::bucket::{Bucket, read_recipe};
 
-const SELECT_ALL: &str = "
-    SELECT chunk_id, vec, path, lang, kind, symbol FROM vectors
-    WHERE project_id = ?1";
+/// Every live vector of a project, in the order they sit in the file.
+///
+/// INTENT: in any other order, a disk that has not cached the file takes three
+/// to four times as long. The rows are sorted first, without their vectors, and
+/// the vectors are read next.
+const SELECT_IN_FILE_ORDER: &str = "
+    WITH live AS MATERIALIZED (
+        SELECT chunk_id, content_hash, path, lang, kind, symbol, slot
+        FROM live_vectors
+        WHERE project_id = ?1
+        ORDER BY slot
+    )
+    SELECT live.*, embeddings.vec
+    FROM live
+    CROSS JOIN embeddings ON embeddings.rowid = live.slot";
 
 const SELECT_ONE: &str = "
-    SELECT vec FROM vectors
+    SELECT vec FROM live_vectors
     WHERE project_id = ?1 AND chunk_id = ?2";
 
 const UPSERT: &str = "
-    INSERT INTO vectors (project_id, chunk_id, dim, vec, path, lang, kind, symbol)
-    VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+    INSERT INTO vectors (project_id, chunk_id, content_hash, path, lang, kind, symbol)
+    VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
     ON CONFLICT (project_id, chunk_id) DO UPDATE SET
-        dim = excluded.dim,
-        vec = excluded.vec,
+        content_hash = excluded.content_hash,
         path = excluded.path,
         lang = excluded.lang,
         kind = excluded.kind,
@@ -60,7 +73,7 @@ impl Bucket {
             .await
     }
 
-    /// Writes vectors for the SQLite backend, one per chunk.
+    /// Writes vectors for the SQLite backend, under the recipe this file records.
     pub async fn put_vectors(&self, project: &ProjectId, records: Vec<VectorRecord>) -> Result<()> {
         let project = project.to_string();
         self.with_conn(move |c| write_records(c, &project, &records))
@@ -89,7 +102,7 @@ impl Bucket {
     /// Width of a project's stored vectors, `None` when it has none. They all
     /// share it: the store refuses to mix two.
     pub async fn vector_width(&self, project: &ProjectId) -> Result<Option<usize>> {
-        const SELECT: &str = "SELECT dim FROM vectors WHERE project_id = ?1 LIMIT 1";
+        const SELECT: &str = "SELECT dim FROM live_vectors WHERE project_id = ?1 LIMIT 1";
 
         let project = project.to_string();
         self.with_conn(move |c| {
@@ -115,7 +128,7 @@ fn fold_records<T>(
     mut state: T,
     mut visit: impl FnMut(&mut T, VectorRecord) -> Result<()>,
 ) -> SqlResult<T> {
-    let mut select = c.prepare(SELECT_ALL)?;
+    let mut select = c.prepare(SELECT_IN_FILE_ORDER)?;
     for record in select.query_and_then([project], read_record)? {
         visit(&mut state, record?)?;
     }
@@ -138,21 +151,27 @@ fn read_vectors(
 }
 
 fn write_records(c: &Connection, project: &str, records: &[VectorRecord]) -> SqlResult<()> {
+    let recipe = read_recipe(c)?.ok_or_else(no_recipe)?;
     let tx = c.unchecked_transaction()?;
     for record in records {
-        write_record(&tx, project, record)?;
+        cache_vector(&tx, &recipe, &record.content_hash, &record.vector)?;
+        mark_live(&tx, project, record)?;
     }
     tx.commit()?;
     Ok(())
 }
 
-fn write_record(c: &Connection, project: &str, record: &VectorRecord) -> SqlResult<()> {
+fn no_recipe() -> Error {
+    Error::Store("this bucket file records no recipe to store vectors under".into())
+}
+
+/// Records that a chunk is live, and which cached vector is its own.
+fn mark_live(c: &Connection, project: &str, record: &VectorRecord) -> SqlResult<()> {
     let payload = &record.payload;
     c.prepare_cached(UPSERT)?.execute(params![
         project,
         record.id.as_str(),
-        record.vector.len() as i64,
-        vec_to_blob(&record.vector),
+        record.content_hash.as_str(),
         payload.path,
         payload.lang.as_str(),
         payload.kind.as_str(),
@@ -178,6 +197,7 @@ fn read_record(row: &Row<'_>) -> SqlResult<VectorRecord> {
     let kind: String = row.get("kind")?;
     Ok(VectorRecord {
         id: ChunkId::from_hex(row.get::<_, String>("chunk_id")?),
+        content_hash: ContentHash::from_hex(row.get::<_, String>("content_hash")?),
         vector: read_vector(row)?,
         payload: VectorPayload {
             path: row.get("path")?,
@@ -201,28 +221,72 @@ mod tests {
         }
     }
 
-    fn record(id: &ChunkId, vector: Vec<f32>, path: &str) -> VectorRecord {
+    fn record(id: &ChunkId, text: &str, vector: Vec<f32>, path: &str) -> VectorRecord {
         VectorRecord {
             id: id.clone(),
+            content_hash: ContentHash::of(text.as_bytes()),
             vector,
             payload: payload(path),
         }
     }
 
-    async fn bucket() -> (Bucket, ProjectId) {
+    async fn claimed_bucket() -> (Bucket, ProjectId) {
         let cat = Bucket::open_in_memory().expect("bucket");
+        cat.claim_recipe("mock:2").await.expect("claim");
         (cat, ProjectId::new("demo").expect("id"))
     }
 
     #[tokio::test]
-    async fn live_vectors_upsert_delete_and_survive_a_reload() {
-        let (cat, p) = bucket().await;
-        let id = ChunkId::derive(&p, "a.rs", 0);
+    async fn chunks_of_one_content_share_one_stored_vector() {
+        let (cat, p) = claimed_bucket().await;
+        let (a, b) = (
+            ChunkId::derive(&p, "a.rs", 0),
+            ChunkId::derive(&p, "b.rs", 0),
+        );
+        let twins = vec![
+            record(&a, "same", vec![1.0, 0.0], "a.rs"),
+            record(&b, "same", vec![1.0, 0.0], "b.rs"),
+        ];
+        cat.put_vectors(&p, twins).await.expect("put");
 
-        cat.put_vectors(&p, vec![record(&id, vec![1.0, 0.0], "a.rs")])
+        assert_eq!(cat.count_vectors(&p).await.expect("count"), 2);
+        assert_eq!(cat.cache_stats().await.expect("stats"), (1, 8));
+        cat.delete_vectors(&p, vec![a]).await.expect("delete");
+        let kept = cat.vectors_of(&p, vec![b.clone()]).await.expect("read");
+        assert_eq!(kept, [(b, vec![1.0, 0.0])]);
+    }
+
+    #[tokio::test]
+    async fn gc_keeps_the_only_copy_of_a_live_vector() {
+        let (cat, p) = claimed_bucket().await;
+        let id = ChunkId::derive(&p, "a.rs", 0);
+        cat.put_vectors(&p, vec![record(&id, "live", vec![1.0, 0.0], "a.rs")])
             .await
             .expect("put");
-        cat.put_vectors(&p, vec![record(&id, vec![0.0, 1.0], "b.rs")])
+        assert_eq!(cat.gc_embeddings().await.expect("gc"), 0);
+    }
+
+    #[tokio::test]
+    async fn vectors_are_refused_by_a_file_that_records_no_recipe() {
+        let cat = Bucket::open_in_memory().expect("bucket");
+        let p = ProjectId::new("demo").expect("id");
+        let id = ChunkId::derive(&p, "a.rs", 0);
+        let err = cat
+            .put_vectors(&p, vec![record(&id, "x", vec![1.0, 0.0], "a.rs")])
+            .await
+            .expect_err("nothing says which space it belongs to");
+        assert_eq!(err.code(), "store");
+    }
+
+    #[tokio::test]
+    async fn live_vectors_upsert_delete_and_survive_a_reload() {
+        let (cat, p) = claimed_bucket().await;
+        let id = ChunkId::derive(&p, "a.rs", 0);
+
+        cat.put_vectors(&p, vec![record(&id, "before", vec![1.0, 0.0], "a.rs")])
+            .await
+            .expect("put");
+        cat.put_vectors(&p, vec![record(&id, "after", vec![0.0, 1.0], "b.rs")])
             .await
             .expect("upsert");
 
